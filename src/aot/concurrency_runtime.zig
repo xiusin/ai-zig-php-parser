@@ -599,6 +599,7 @@ const RealScheduler = struct {
 
     pub fn deinit(self: *Scheduler) void {
         self.running = false;
+        preemptDisarm(); // ★M3-2：调度器销毁即撤计时器（防进程收尾后残留信号）
         for (self.all.items) |coro| {
             if (state_hooks) |h| h.deinit(&coro.state_buf);
             coro.join_waiters.deinit(self.allocator);
@@ -700,6 +701,8 @@ const RealScheduler = struct {
         try self.by_id.put(self.allocator, id, coro);
         try self.readyPush(coro);
         self.worker_alive += 1;
+        // ★M3-2：有 worker 才需要抢占（首次 spawn 装 SIGVTALRM + 10ms 虚拟计时器）。
+        preemptArm();
         return id;
     }
 
@@ -945,6 +948,13 @@ const RealScheduler = struct {
                 self.wakeFromDispatch(w.coro);
             }
         }
+        // ★M2-3：完成即摘除 id 映射。否则 by_id 随 spawn 单调增长（长跑进程泄漏），
+        //   且协程结构被 free_list 复用后 join(旧 id) 会命中复用者（误等新协程）。
+        //   摘除后 join(已完成 id) 走「未知 id ⇒ 立即返回」同径；id 计数器保持单调不回卷，
+        //   避免旧 id 与后续 spawn 撞号（go_join_error 的旧 id 查询亦依赖「未知即无异常」）。
+        _ = self.by_id.remove(coro.id);
+        // ★M3-2：最后一个 worker 结束 ⇒ 撤计时器（无可调度对象）。
+        if (!coro.is_main and self.worker_alive == 0) preemptDisarm();
         // 栈与结构入复用自由链（保留 mapping，避免 mmap/mprotect 抖动）
         coro.next_free = self.free_list;
         self.free_list = coro;
@@ -1218,6 +1228,77 @@ fn guardSegvHandler(sig: std.posix.SIG, info: *const std.posix.siginfo_t, _: ?*a
     std.posix.sigaction(sig, &dfl, null);
     std.posix.raise(sig) catch {};
     std.process.exit(134);
+}
+
+// ============================================================================
+// ★M3-2 抢占公平性（D6=A 默认开 / D7=10ms / D8=ITIMER_VIRTUAL，2026-11-11）
+//   机制：SIGVTALRM（只计进程用户态 CPU 时间）handler **仅置 volatile 标志**；
+//   生成码在函数入口与循环头调用 `preemptCheck()`，命中即 `yieldCurrent()` 排 ready 队尾。
+//   非 go 程序不插桩（native_linker 模块级门禁）⇒ 生成码逐字不变；-Dcoroutine=off 下全空操作。
+// ============================================================================
+
+/// 时间片（D7 裁决：10ms，与 Go 默认一致）。
+const PREEMPT_SLICE_MS: u32 = 10;
+/// POSIX ITIMER_VIRTUAL（Linux/macOS 均为 1；语义＝只统计进程用户态 CPU 时间，
+/// 阻塞等待期间不递减 ⇒ 不会打断 poll/read 的挂起）。
+const ITIMER_VIRTUAL: c_int = 1;
+
+const Itimerval = extern struct {
+    it_interval: std.c.timeval,
+    it_value: std.c.timeval,
+};
+
+extern "c" fn setitimer(which: c_int, new_value: *const Itimerval, old_value: ?*Itimerval) c_int;
+
+/// 抢占待决标志：handler 只做这一件事（async-signal-safe）。
+var preempt_pending: i32 = 0;
+var preempt_armed: bool = false;
+
+fn preemptSignalHandler(sig: std.posix.SIG) callconv(.c) void {
+    _ = sig;
+    @atomicStore(i32, &preempt_pending, 1, .monotonic);
+}
+
+/// 首次 spawn 时 arm（安装 handler + 起 10ms 虚拟计时器）；幂等。
+fn preemptArm() void {
+    if (!enabled) return;
+    if (preempt_armed) return;
+    var act = std.posix.Sigaction{
+        .handler = .{ .handler = preemptSignalHandler },
+        .mask = std.posix.sigemptyset(),
+        .flags = std.posix.SA.RESTART, // 系统调用自动续跑（避免 EINTR 扩散到流族读写）
+    };
+    std.posix.sigaction(std.posix.SIG.VTALRM, &act, null);
+    const tv = std.c.timeval{ .sec = 0, .usec = @intCast(PREEMPT_SLICE_MS * 1000) };
+    var it = Itimerval{ .it_interval = tv, .it_value = tv };
+    _ = setitimer(ITIMER_VIRTUAL, &it, null);
+    preempt_armed = true;
+}
+
+/// 全部 worker 结束即 disarm（已无可公平调度对象；顺带清残留 pending）。
+fn preemptDisarm() void {
+    if (!enabled or !preempt_armed) return;
+    var zero = Itimerval{
+        .it_interval = .{ .sec = 0, .usec = 0 },
+        .it_value = .{ .sec = 0, .usec = 0 },
+    };
+    _ = setitimer(ITIMER_VIRTUAL, &zero, null);
+    @atomicStore(i32, &preempt_pending, 0, .monotonic);
+    preempt_armed = false;
+}
+
+/// 安全点（生成码函数入口/循环头调用）：无待决抢占时＝一次 relaxed load + 可预测分支。
+pub inline fn preemptCheck() void {
+    if (!enabled) return;
+    if (@atomicLoad(i32, &preempt_pending, .monotonic) == 0) return;
+    preemptPoint();
+}
+
+fn preemptPoint() void {
+    @atomicStore(i32, &preempt_pending, 0, .monotonic);
+    const sched = global_scheduler orelse return;
+    if (!sched.running or sched.worker_alive == 0) return;
+    sched.yieldCurrent();
 }
 
 // ============================================================================

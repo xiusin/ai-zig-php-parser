@@ -38,6 +38,7 @@ fn printUsage() void {
         \\                         release-fast, release-small (default: debug)
         \\  --static               Generate fully static linked executable
         \\  --no-static            Disable static linking
+        \\  --no-preempt           Disable preemption safepoints for go programs (M3-2, default on)
         \\  --no-debug-info        Disable debug info (implies strip in non-Debug)
         \\  --no-link              Skip final link step (emits Zig code)
         \\  --dump-ir              Dump generated IR for debugging
@@ -257,6 +258,9 @@ pub fn main(init: std.process.Init.Minimal) !void {
             aot_options.static_link = true;
         } else if (std.mem.eql(u8, arg, "--no-static")) {
             aot_options.static_link = false;
+        } else if (std.mem.eql(u8, arg, "--no-preempt")) {
+            // ★M3-2（D6=A）：关闭 go 程序的抢占安全点插桩（默认开）。
+            aot_options.preempt = false;
         } else if (std.mem.eql(u8, arg, "--no-debug-info")) {
             aot_options.debug_info = false;
         } else if (std.mem.eql(u8, arg, "--no-link")) {

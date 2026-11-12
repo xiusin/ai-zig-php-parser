@@ -86,6 +86,27 @@ fn isPlainUserFuncName(name: []const u8) bool {
     return true;
 }
 
+/// ★M3-2（D6=A）：模块级门禁——IR 含 `.go_spawn` 或调用 `go/php_go/php_go_builtin` 即协程程序。
+/// 非协程程序不插抢占安全点 ⇒ 生成码与插桩前逐字一致（零开销）。
+fn moduleUsesCoroutines(ir_module: *const IR.Module) bool {
+    for (ir_module.functions.items) |func| {
+        for (func.blocks.items) |blk| {
+            for (blk.instructions.items) |inst| {
+                switch (inst.op) {
+                    .go_spawn => return true,
+                    .call => |c| {
+                        const n = c.func_name;
+                        if (std.mem.eql(u8, n, "go") or std.mem.eql(u8, n, "php_go") or
+                            std.mem.eql(u8, n, "php_go_builtin")) return true;
+                    },
+                    else => {},
+                }
+            }
+        }
+    }
+    return false;
+}
+
 /// 原生链接器配置
 pub const NativeLinkerConfig = struct {
     /// 目标平台
@@ -102,6 +123,9 @@ pub const NativeLinkerConfig = struct {
     mcpu: ?[]const u8 = null,
     /// Extra flags appended to `zig build-exe` invocation
     extra_zig_flags: []const []const u8 = &.{},
+    /// ★M3-2（D6=A）：为 go 程序插入抢占安全点（函数入口/循环头）；`--no-preempt` 关闭。
+    /// 非协程模块本就不插桩（模块级门禁），生成码逐字不变。
+    preempt: bool = true,
     /// 详细输出
     verbose: bool = false,
     /// Dump generated Zig code
@@ -308,6 +332,8 @@ pub const NativeLinker = struct {
     config: NativeLinkerConfig,
     diagnostics: *DiagnosticEngine,
     temp_dir: ?[]const u8,
+    /// ★M3-2：本模块是否含协程调用（.go_spawn / `go(...)`）——只对这类模块插抢占安全点。
+    module_has_concurrency: bool = false,
     func_return_types: std.StringHashMap(bool), // 函数名 -> 是否有返回值
     /// "Class::method" -> 是否 static。发射侧在 `@"Class::method"` 直调分支绕过运行期查名
     /// （`php_call_static_with_ctx` 的静态性判定够不着），故在此登记静态性，让**编译期直调**与
@@ -1813,6 +1839,11 @@ pub const NativeLinker = struct {
         return abs_path;
     }
 
+    /// ★M3-2：抢占安全点插桩判定（模块含协程 ∧ 未 --no-preempt）。
+    inline fn preemptSafepointsEnabled(self: *Self) bool {
+        return self.config.preempt and self.module_has_concurrency;
+    }
+
     /// 将 IR 模块转换为 Zig 代码
     pub fn generateZigCode(self: *Self, ir_module: *const IR.Module) ![]const u8 {
         // std.debug.print("=== generateZigCode: {d} functions ===\n", .{ir_module.functions.items.len});
@@ -1820,6 +1851,8 @@ pub const NativeLinker = struct {
         // 设置当前IR模块
         self.ir_module = ir_module;
         defer self.ir_module = null;
+        // ★M3-2（D6=A）：模块级门禁——非协程程序不插桩 ⇒ 生成码逐字不变（零开销）。
+        self.module_has_concurrency = moduleUsesCoroutines(ir_module);
 
         var code = try std.ArrayList(u8).initCapacity(self.allocator, 0);
         errdefer code.deinit(self.allocator);
@@ -5559,6 +5592,10 @@ pub const NativeLinker = struct {
         try code.appendSlice(self.allocator, "ctx: runtime.Value, args: []const runtime.Value, allocator: std.mem.Allocator) anyerror!runtime.Value {\n");
         try code.appendSlice(self.allocator, "    _ = &ctx;\n");
         try code.appendSlice(self.allocator, "    _ = allocator; // 标记为故意未使用\n");
+        // ★M3-2（D6=A）：函数入口安全点（仅 go 程序；非协程模块生成码逐字不变）。
+        if (self.preemptSafepointsEnabled()) {
+            try code.appendSlice(self.allocator, "    runtime.preemptCheck();\n");
+        }
         // ★批次十八①：self_name（IR 原名＝注册表键）供 setCurrentCallArgs 慢路径查默认值元数据
         //（命名/展开调用含 missing 哨兵或信标时，自建「形参序铺开、默认值填入、信标剔除」净视图）。
         const escaped_self_name = try self.escapeString(func.name);
@@ -13207,6 +13244,10 @@ pub const NativeLinker = struct {
         }
 
         try writer.print("{s}{s}: while (true) {{\n", .{ indent, label_name });
+        // ★M3-2（D6=A）：循环头安全点（仅 go 程序；非协程模块生成码逐字不变）。
+        if (self.preemptSafepointsEnabled()) {
+            try writer.print("{s}    runtime.preemptCheck();\n", .{indent});
+        }
 
         // 生成循环体（递归处理嵌套控制流）
         const saved_break = self.break_generated;
@@ -15736,6 +15777,10 @@ pub const NativeLinker = struct {
 
         // 始终使用 while (true)，条件在循环内部重新计算
         try writer.print("{s}{s}: while (true) {{\n", .{ indent, label_name });
+        // ★M3-2（D6=A）：循环头安全点（仅 go 程序；非协程模块生成码逐字不变）。
+        if (self.preemptSafepointsEnabled()) {
+            try writer.print("{s}    runtime.preemptCheck();\n", .{indent});
+        }
 
         const saved_break = self.break_generated;
         self.break_generated = false;
@@ -17906,6 +17951,10 @@ pub const NativeLinker = struct {
 
         // 始终使用 while (true)，条件在循环内部重新计算
         try writer.print("{s}{s}: while (true) {{\n", .{ indent, label_name });
+        // ★M3-2（D6=A）：循环头安全点（仅 go 程序；非协程模块生成码逐字不变）。
+        if (self.preemptSafepointsEnabled()) {
+            try writer.print("{s}    runtime.preemptCheck();\n", .{indent});
+        }
 
         const saved_break = self.break_generated;
         self.break_generated = false;
@@ -20849,6 +20898,10 @@ pub const NativeLinker = struct {
         loop_label_counter.* += 1;
 
         try writer.print("{s}{s}: while (true) {{\n", .{ indent, label_name });
+        // ★M3-2（D6=A）：循环头安全点（仅 go 程序；非协程模块生成码逐字不变）。
+        if (self.preemptSafepointsEnabled()) {
+            try writer.print("{s}    runtime.preemptCheck();\n", .{indent});
+        }
 
         const saved_break = self.break_generated;
         self.break_generated = false;
@@ -21142,6 +21195,10 @@ pub const NativeLinker = struct {
         try code.appendSlice(self.allocator, "    _ = &current_block;\n");
         try code.appendSlice(self.allocator, "    _ = &prev_block;\n");
         try code.appendSlice(self.allocator, "    while (true) {\n");
+        // ★M3-2（D6=A）：状态机分派循环安全点（复杂控制流回退路径；仅 go 程序）。
+        if (self.preemptSafepointsEnabled()) {
+            try code.appendSlice(self.allocator, "        runtime.preemptCheck();\n");
+        }
         try code.appendSlice(self.allocator, "        switch (current_block) {\n");
 
         // 检查函数是否有返回值
@@ -29411,6 +29468,10 @@ pub const NativeLinker = struct {
         try writer.writeAll("    var current_block: u32 = 0;\n");
         try writer.writeAll("    _ = &current_block;\n");
         try writer.writeAll("    while (true) {\n");
+        // ★M3-2（D6=A）：状态机分派循环安全点（复杂控制流回退路径；仅 go 程序）。
+        if (self.preemptSafepointsEnabled()) {
+            try writer.writeAll("        runtime.preemptCheck();\n");
+        }
         try writer.writeAll("        switch (current_block) {\n");
 
         // 为每个基本块生成一个case
@@ -29641,6 +29702,10 @@ pub const NativeLinker = struct {
         if (is_nested_loop) {
             // 嵌套循环：生成 while (true) { 头块非phi指令; if (!(cond)) break; ... }
             try writer.print("{s}while (true) {{\n", .{indent});
+            // ★M3-2（D6=A）：嵌套循环头安全点（仅 go 程序）。
+            if (self.preemptSafepointsEnabled()) {
+                try writer.print("{s}    runtime.preemptCheck();\n", .{indent});
+            }
             // 生成头块非 phi 指令（每次迭代重新求值条件）
             if (self.current_cond_br_header_idx) |hdr_idx| {
                 if (hdr_idx < func.blocks.items.len) {
@@ -30875,6 +30940,10 @@ pub const NativeLinker = struct {
         }
 
         try writer.writeAll("    while (true) {\n");
+        // ★M3-2（D6=A）：结构循环头安全点（仅 go 程序）。
+        if (self.preemptSafepointsEnabled()) {
+            try writer.writeAll("        runtime.preemptCheck();\n");
+        }
         try writer.print("        // Header: {s}\n", .{header_block.label});
 
         // 处理 phi 节点：在循环头部，phi 的值来自前驱块
@@ -31296,6 +31365,10 @@ pub const NativeLinker = struct {
                         defer self.current_loop_exit_block = prev_inner_exit;
 
                         try writer.writeAll("        while (true) {\n");
+                        // ★M3-2（D6=A）：嵌套循环头安全点（仅 go 程序）。
+                        if (self.preemptSafepointsEnabled()) {
+                            try writer.writeAll("            runtime.preemptCheck();\n");
+                        }
                         // 生成条件块指令（跳过 phi）
                         for (blk.instructions.items) |inst| {
                             if (inst.op == .phi) continue;
@@ -32440,6 +32513,11 @@ pub const NativeLinker = struct {
                             // 生成嵌套 while 循环
                             try LoopBodyIndent.writeIndent(code_, self_.allocator, depth);
                             try writer_.writeAll("while (true) {\n");
+                            // ★M3-2（D6=A）：嵌套循环头安全点（仅 go 程序）。
+                            if (self_.preemptSafepointsEnabled()) {
+                                try LoopBodyIndent.writeIndent(code_, self_.allocator, depth + 1);
+                                try writer_.writeAll("runtime.preemptCheck();\n");
+                            }
 
                             // 在 while 循环内部生成非 PHI 指令（条件需每次迭代重新求值）
                             for (block.instructions.items) |inst| {
@@ -33463,6 +33541,10 @@ pub const NativeLinker = struct {
             defer self.return_generated = saved_return_generated;
 
             try writer.writeAll("    while (true) {\n");
+            // ★M3-2（D6=A）：结构循环头安全点（仅 go 程序）。
+            if (self.preemptSafepointsEnabled()) {
+                try writer.writeAll("        runtime.preemptCheck();\n");
+            }
             try writer.print("        // Header: {s}\n", .{header_block.label});
 
             // 条件检查（展开时需要确保至少有 unroll_factor 次迭代）
@@ -33722,6 +33804,10 @@ pub const NativeLinker = struct {
 
                 try writer.writeAll("    // Epilogue: remaining iterations\n");
                 try writer.writeAll("    while (true) {\n");
+                // ★M3-2（D6=A）：尾段循环头安全点（仅 go 程序）。
+                if (self.preemptSafepointsEnabled()) {
+                    try writer.writeAll("        runtime.preemptCheck();\n");
+                }
                 try writer.print("        // Header: {s}\n", .{header_block.label});
 
                 // 条件检查
@@ -35869,6 +35955,10 @@ pub const NativeLinker = struct {
 
         try writer.writeAll("    // Optimized: structured while loop\n");
         try writer.writeAll("    while (true) {\n");
+        // ★M3-2（D6=A）：结构循环头安全点（仅 go 程序）。
+        if (self.preemptSafepointsEnabled()) {
+            try writer.writeAll("        runtime.preemptCheck();\n");
+        }
 
         // 生成循环头（条件）
         const header_block = func.blocks.items[loop.header];
@@ -35921,6 +36011,10 @@ pub const NativeLinker = struct {
         const body = func.blocks.items[body_idx];
 
         try writer.writeAll("    while (true) {\n");
+        // ★M3-2（D6=A）：while 循环头安全点（仅 go 程序）。
+        if (self.preemptSafepointsEnabled()) {
+            try writer.writeAll("        runtime.preemptCheck();\n");
+        }
 
         // 生成条件块
         try writer.writeAll("        // condition\n");
@@ -35994,6 +36088,10 @@ pub const NativeLinker = struct {
         const loop = func.blocks.items[loop_idx];
 
         try writer.writeAll("    while (true) {\n");
+        // ★M3-2（D6=A）：for 循环头安全点（仅 go 程序）。
+        if (self.preemptSafepointsEnabled()) {
+            try writer.writeAll("        runtime.preemptCheck();\n");
+        }
 
         // 生成条件块
         try writer.writeAll("        // condition\n");
@@ -36152,6 +36250,10 @@ pub const NativeLinker = struct {
 
         // 生成while循环
         try writer.writeAll("    while (true) {\n");
+        // ★M3-2（D6=A）：while 循环头安全点（仅 go 程序）。
+        if (self.preemptSafepointsEnabled()) {
+            try writer.writeAll("        runtime.preemptCheck();\n");
+        }
 
         // 生成条件块的指令
         for (cond_block.instructions.items) |inst| {
@@ -36314,6 +36416,10 @@ pub const NativeLinker = struct {
 
         // 生成while循环（Zig没有for循环，用while模拟）
         try writer.writeAll("    while (true) {\n");
+        // ★M3-2（D6=A）：for 循环头安全点（仅 go 程序）。
+        if (self.preemptSafepointsEnabled()) {
+            try writer.writeAll("        runtime.preemptCheck();\n");
+        }
 
         // 生成条件块的指令
         for (cond_block.instructions.items) |inst| {

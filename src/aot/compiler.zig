@@ -156,6 +156,8 @@ pub const CompileOptions = struct {
     emit_llvm_bc_path: ?[]const u8 = null,
     mcpu: ?[]const u8 = null,
     extra_zig_flags: []const []const u8 = &.{},
+    /// ★M3-2（D6=A）：是否给 go 程序插入抢占安全点（`--no-preempt` 关闭；非协程模块本就零开销）
+    preempt: bool = true,
     timing: bool = false,
     timing_json_path: ?[]const u8 = null,
     /// Verbose output during compilation
@@ -648,6 +650,7 @@ pub const AOTCompiler = struct {
             .strip_symbols = self.options.optimize_level == .release_small,
             .mcpu = self.options.mcpu,
             .extra_zig_flags = self.options.extra_zig_flags,
+            .preempt = self.options.preempt,
             .verbose = self.options.verbose,
             .lowering_policy = switch (self.options.lowering_policy) {
                 .warn => .warn,

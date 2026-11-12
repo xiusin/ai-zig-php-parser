@@ -193,4 +193,37 @@ $dt = microtime(true) - $t0;
 t("f.main_sleep_runs_worker", $GLOBALS['flag_f'] === 1);
 t("f.main_sleep_wallclock", $dt >= 0.05);
 
+// ---- g) M2-3：完成 id 回收（旧 id join 立即返回，不误等被复用的协程结构）----
+function quick_g($ev) {
+    usleep(10000);
+    $ev->send("Q");
+}
+$evg = new Channel(4);
+$gid = go('quick_g', $evg);
+go_join($gid);
+t("g.finished_send", $evg->recv() === "Q");
+$gid2 = go('sleeper', $evg, "SLOW", 250000); // 复用上一条已结束协程的结构
+t("g.fresh_id", $gid2 !== $gid);
+$tg0 = microtime(true);
+go_join($gid); // 旧 id 已完成 ⇒ 立即返回（若 by_id 残留会误等到 SLOW 结束）
+$tg = microtime(true) - $tg0;
+t("g.stale_id_join_immediate", $tg < 0.1);
+go_join($gid2);
+t("g.worker_still_ran", $evg->recv() === "SLOW");
+
+// ---- h) M2-4：go_wait_all(?float $seconds) 超时面 ----
+$evh = new Channel(4);
+go('sleeper', $evh, "H", 120000);
+$th0 = microtime(true);
+$r_h = go_wait_all(0.02);
+$th = microtime(true) - $th0;
+t("h.timeout_false", $r_h === false);
+t("h.timeout_elapsed", $th >= 0.015 && $th < 0.5);
+$r_h2 = go_wait_all(); // 不传参 ⇒ 无限等剩余
+t("h.resume_true", $r_h2 === true);
+t("h.worker_preserved", $evh->recv() === "H");
+t("h.zero_idle_true", go_wait_all(0.0) === true);
+t("h.negative_infinite_true", go_wait_all(-1.0) === true);
+t("h.null_infinite_true", go_wait_all(null) === true);
+
 echo "G14 DONE\n";

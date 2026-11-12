@@ -14313,17 +14313,96 @@ M1 协程专项窗口期（模板禁改）内的纯取证批，R-344c「catch �
 
 ### 277.3 验证
 
-- G19：[co_accept19_io_echo.php](../../co_accept19_io_echo.php) **83/83** 断言 PASS（资源/meta、短读 EOF、双协程 echo、
+- G19：[co_accept19_io_echo.php](../../co_accept19_io_echo.php) **99/99** 断言 PASS（资源/meta、短读 EOF、双协程 echo、
   定时器与 IO 混排、关闭边界含 EPIPE、多协程并发写、跨协程分片写、stream_get_contents/stream_get_line/fgetcsv
   的 socket 路径、字符设备 .blocking 路径、协程内普通文件回归；k 组 28 断言覆盖 stream_set_timeout 全口径；
-  l 组 23 断言覆盖 stream_set_blocking 非阻塞口径）。
-- 全量协程探针 44/44 预期；`zig build test` rc=0；`-Dcoroutine=off` 存根语义不变（socket 超时/非阻塞经 pollBlocking 同口径）；
-  720 语料（2026-11-10 12:18:49）67 Pass / 0 Fail / 1 Skip，零漂移（语料零 stream_set_blocking/stream_set_timeout 使用）。
+  l 组 23 断言覆盖 stream_set_blocking 非阻塞口径；m 组 16 断言覆盖用户态读缓冲）。
+- 全量协程探针 44/44 预期；`zig build test` rc=0；`-Dcoroutine=off` 存根语义不变（socket 超时/非阻塞/缓冲经 pollBlocking 同口径）；
+  720 语料（2026-11-10 16:56:03）67 Pass / 0 Fail / 1 Skip，零漂移（语料零 stream_set_blocking/stream_set_timeout 使用）。
 - 手工背压：慢消费者（sleep 0.7s）管道 + 2MB echo，worker 0.051s 即运行（MAIN_DONE 0.705s）。
 
 ### 277.4 边界（未纳入）
 
 - FIFO 阻塞 open 不 fiber 化（读写阶段已让出）。
 - var_dump/print_r 等诊断直写不让出（与 PHP 阻塞写等价）。
+- 用户态读缓冲仅覆盖管道/终端/socket；普通文件直读（保 ftell/fseek 语义）。
+- 单次回推 > 8MB 不回推（安全阀，与 PHP seek 失败丢数据同径）。
+
+
+## §278 M2-3 / M2-4 收口：`by_id` 完成回收 + `go_wait_all` 超时面（2026-11-10）
+
+### 278.1 缺陷（修复前）
+
+| 编号 | 现象 | 根因 |
+|---|---|---|
+| M2-3 | `by_id` 表随 spawn 单调增长；**`go_join(旧 id)` 会误等复用该结构的后续协程** | `onCoroutineFinished` 只把协程结构推入 free_list，未从 `by_id` 摘除映射；`join` 的「已完成 ⇒ 立即返回」判定依赖 `state == .finished`，结构复用后该判定失效（新状态为 ready/running） |
+| M2-4 | `go_wait_all(0.02)` 实参被整体忽略，恒无限等待 | `php_go_wait_all` 首行 `_ = args;` ⇒ 直传 `drainScheduler(null)`；返回值恒 null，调用方无法区分「全部结束」与「超时」 |
+
+### 278.2 实现
+
+| 文件 | 变更 |
+|---|---|
+| `src/aot/concurrency_runtime.zig` | `onCoroutineFinished`：唤醒 join/waitAll 等待者之后、入 free_list 之前，`self.by_id.remove(coro.id)`。id 计数器保持单调不回卷（回卷会让旧 id 撞上新协程，`go_join_error` 也会错取异常） |
+| `src/aot/runtime_lib_template.zig` | `php_go_wait_all`：解析 `?float $seconds` ⇒ NaN/0 走立即检查，正值毫秒向上取整并饱和，负值/null/省略保持无限等；`drainScheduler(timeout_ms)` 结果转 `bool` 返回；D1=A 门禁位置不变 |
+| `co_accept14_sched.php` | g 组 4 断言（完成回收/旧 id 立即返回/新 id 不撞号/worker 正常结束）+ h 组 7 断言（超时 false、耗时窗口、续等 true、worker 不丢、0 秒、负值、null） |
+| `scripts/run_co_panel.sh` | 新增断言面校验：rc 正确但输出含 `FAIL ` 行 ⇒ `ASSERT_FAIL`（此前只比 rc，断言失败静默通过） |
+
+### 278.3 验证
+
+- G14 定点 11/11 新断言全绿；变异测试（临时去掉 `by_id.remove`）精确复现 `FAIL g.stale_id_join_immediate`，恢复后全绿。
+- `zig build` rc=0；`zig build test` rc=0（8.9s）。
+- 全量协程探针 44/44；720 语料零 `go*` 调用，未受影响（未重跑）。
+
+### 278.4 边界
+
+- `go_wait_all` 超时仅提前返回，不取消任何协程；可再次调用续等。
+- 等待期间每轮 `armTimer` 会留下旧定时器条目，到期自然弹出（空转唤醒，无正确性影响）。
+- `by_id` 摘除不影响 `go_join_error` 的异常记录表（`coroutine_errors` 独立于 `by_id`）。
+- 仍开放：M3-1 栈扩容 / M3-2 抢占公平性 / M3-3 多协程期 cycle-GC（均大改，另行立项）；L-2 x86_64-linux 实机验证（环境限制）。
+
+
+## §279 已独立立项：AOT-CODEGEN-014（2026-11-12）
+
+M3-2 探针设计期发现的两枚**既有** codegen 缺陷已抽出独立工单，复现/读数/疑似根因/处置建议见：
+
+- [AOT-CODEGEN-014：`$GLOBALS[...]++` 不回写 & `while` 内嵌 `for` 外层累加器变 NULL](AOT-CODEGEN-014-globals-incr-writeback-and-while-nested-for-null.md)
+
+本批（M3-2）未修；`co_accept20_preempt.php` 已刻意绕开这两种写法（单层 `for`），不阻塞抢占验证。
+
+
+## §280 M3-2 落地：抢占公平性（2026-11-11）
+
+### 280.1 裁决与语义
+
+- **D6=A**：默认开（仅协程模块插桩，`--no-preempt` 关闭）；**D7=10ms**；**D8=A** `ITIMER_VIRTUAL`（只计 CPU 时间）。
+- SIGVTALRM handler 仅原子置 `preempt_pending`；生成码安全点 `runtime.preemptCheck()` 命中 ⇒ `yieldCurrent()` 排 ready 队尾（main 亦可被让出）。
+- 生命周期：首次 `spawn` arm，`worker_alive==0`/调度器销毁 disarm（并清 pending）。
+
+### 280.2 实现坐标
+
+| 层 | 变更 |
+|---|---|
+| 运行时 | `concurrency_runtime.zig`：`preemptSignalHandler`/`preemptArm`/`preemptDisarm`/`preemptCheck`/`preemptPoint`；`spawn`/`onCoroutineFinished`/`deinit` 挂钩 |
+| 模板 | `runtime_lib_template.zig`：`pub inline fn preemptCheck()` 转调 |
+| 代码生成 | `native_linker.zig`：`moduleUsesCoroutines` 模块门禁、`preemptSafepointsEnabled`、17 处插桩（函数入口 1 + 循环头 16） |
+| 选项 | `CompileOptions.preempt` / `NativeLinkerConfig.preempt` / `--no-preempt` |
+| 工具 | `scripts/run_co_panel.sh` 45 枚；`scripts/bench_preempt.sh` 开销门禁 |
+
+### 280.3 验证
+
+- 非 go 程序生成码逐字一致（`diff` 空）；go 程序默认插桩、`--no-preempt` 0 条。
+- G20 7/7 PASS：ticker 首跳 ≤0.15s、最大间隔 ≤0.1s、局部累加精确、三协程定长求和无损、main 自旋期 worker 可跑。
+- 对照组（`--no-preempt` + `starved`）6/6 PASS：ticker 首跳 ≥0.5s ⇒ 探针可捕获饿死。
+- 开销：5 轮中位 **-2.49%**（噪声内；门限 5%）。
+- 全量协程探针 45/45；`zig build` / `zig build test` rc=0。
+
+### 280.4 边界
+
+- 仅安全点可抢占（长直线表达式/单次大 runtime 调用不可抢占，Go 同口径）。
+- 状态机回退路径每基本块一次安全点（细粒度）。
+- 用户程序若自用 SIGVTALRM 会冲突 ⇒ `--no-preempt`。
+- Windows 无 setitimer/SIGVTALRM，不覆盖。
+- 探针设计期发现的两枚既有缺陷见 §279（与本批无关，待裁决）。
+
 
 

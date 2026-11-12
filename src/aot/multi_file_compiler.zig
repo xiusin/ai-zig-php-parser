@@ -473,6 +473,7 @@ pub const MultiFileCompiler = struct {
                 .target = target,
                 .optimize_level = optimize_level,
                 .static_link = self.options.static_link,
+                .preempt = self.options.preempt,
             },
             self.diagnostics,
         );

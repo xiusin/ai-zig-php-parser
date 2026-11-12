@@ -994,6 +994,16 @@ pub fn initRuntime(allocator: Allocator) !void {
     initPredefinedConstants() catch {};
 }
 
+// ============================================================================
+// ★M3-2 抢占安全点（native_linker 在 go 程序的函数入口/循环头插桩调用）
+//   无待决抢占时＝一次 relaxed load + 可预测分支；非协程程序不插桩。
+// ============================================================================
+
+/// 安全点：SIGVTALRM 到期 ⇒ 当前协程排 ready 队尾（FIFO 公平）；无 worker 时零动作。
+pub inline fn preemptCheck() void {
+    concurrency.preemptCheck();
+}
+
 fn initPredefinedConstants() !void {
     // PHP核心常量 - 使用真正的64位整数范围
     const php_keys = [_][]const u8{ "PHP_INT_MAX", "PHP_INT_MIN", "PHP_INT_SIZE" };
@@ -9957,6 +9967,7 @@ fn q4ReadFh(res: *Value.PHPResource, fh: *std.Io.File, buf: []u8) !usize {
             return 0;
         }
     }
+    // std.posix.read 内部已对 EINTR 续等（0.17 语义），SIGVTALRM 抢占信号无需额外分支。
     const n = try std.posix.read(fh.handle, buf);
     res.timed_out = false;
     return n;
@@ -48327,14 +48338,30 @@ pub fn php_go(ctx: Value, args: []const Value, allocator: Allocator) anyerror!Va
     return Value.initInt(@intCast(coro_id));
 }
 
+/// `go_wait_all(?float $seconds = null): bool`
+///   省略/null 或负值 ⇒ 无限等待（原口径）；0 ⇒ 不阻塞，立即返回是否已全部结束；
+///   >0 ⇒ 至多等待该秒数（毫秒向上取整），超时返回 false。
+///   ★M2-4：此前实参被整体忽略（恒无限等、恒返回 null）；返回值改为 bool，
+///   既有调用点均无视返回值 ⇒ 零破坏。
 pub fn php_go_wait_all(ctx: Value, args: []const Value, allocator: Allocator) anyerror!Value {
     _ = ctx;
-    _ = args;
     _ = allocator;
-    _ = concurrency.drainScheduler(null);
+    var timeout_ms: ?u64 = null;
+    if (args.len > 0 and !args[0].isNull()) {
+        const seconds = args[0].toFloat();
+        if (std.math.isNan(seconds)) {
+            timeout_ms = 0; // NaN 不可比 ⇒ 按 0 处理（立即检查，不制造无限等待）
+        } else if (seconds >= 0) {
+            const ms_f = seconds * 1000.0;
+            // 溢出饱和到 u64 毫秒上限；0 保留为立即检查（不 arm 定时器）。
+            timeout_ms = if (ms_f >= 1.8446744e19) std.math.maxInt(u64) else @as(u64, @intFromFloat(@ceil(ms_f)));
+        }
+        // seconds < 0 ⇒ 保持 null（无限等，与 stream_set_timeout 负值同口径）
+    }
+    const all_done = concurrency.drainScheduler(timeout_ms);
     // ★M2-1：wait_all 是同步点 ⇒ 未收取的协程异常按 D1=A 致命（go_join_error 收走的不再触发）。
     fatalOnUnobservedCoroutineErrors();
-    return Value.initNull();
+    return Value.initBool(all_done);
 }
 
 pub fn php_go_join(ctx: Value, args: []const Value, allocator: Allocator) anyerror!Value {
