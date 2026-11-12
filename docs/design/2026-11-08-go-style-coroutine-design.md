@@ -227,6 +227,43 @@ flowchart TD
 - 开销：`scripts/bench_preempt.sh` 5 轮中位 **-2.49%**（2000 万次算术循环；在噪声内，门限 ≤5%）。
 - 过程中发现两枚**既有**（与本批无关、`--no-preempt` 下同样复现）codegen 缺陷：`$GLOBALS['x']++` 不回写、`while` 内嵌 `for` 的外层累加器变 NULL——已登记工单 §279 待裁决。
 
+#### M3-1 / M3-3 技术测绘与落地（2026-11-12 已裁决：D9=A / D10=A）
+
+**M3-1 栈扩容**
+
+事实（代码测绘）：
+- 现状：`STACK_SIZE = 256KB` + 低址 1 保护页；AOT 每帧约 2KB ⇒ 约 120 层；越界由 guard SIGSEGV 转可读 fatal（含协程 id）。
+- **倍增拷栈不可行**：生成码的 by-ref 形参/`&$var` 在调用期把原始 `*Value`（指向**调用者栈槽**）存进被调者栈帧；拷栈时无法枚举并修正这些裸栈指针（Zig 无栈图）。`make_ref` 只是把栈槽内容改成指向堆 cell 的 Ref，并不消除调用期的临时栈指针。
+- **分段栈（Go pre-1.3）**：需在每个生成函数序言插栈检查 + morestack 跳板 + 返回地址重写；与 Zig 帧布局/尾调用耦合，需汇编级验证，工作量大。
+- **静态预留放大**：`mmap` 按需驻留，RSS 只计触碰页。256KB→1MB 虚拟占用 ×4（1 万协程 ≈10GB 虚拟，RSS 基本不变），可容纳 ~500 层。
+- 设计稿要求的「栈水位上报」可低成本落地：`machineCtxSwitch` 保存 SP 时记录 `usable_top - sp` 峰值（每协程 1 个 usize，切换时 1 次比较）。
+
+建议（D9）：
+- **A（推荐）**：静态预留 1MB + 栈水位上报 + 可配置（编译期常量）；溢出仍 fatal 并附水位提示；>500 层需求出现后再评审分段栈。
+- B：分段栈（大工程、汇编跳板、全函数序言插桩）。
+- C：维持 256KB，仅补水位上报与文档。
+
+**M3-3 多协程期 cycle-GC**
+
+事实（代码测绘）：
+- GC 是 **trial-deletion**（`cycle_roots` 候选集：MarkGray → Scan → CollectWhite），**不扫描栈 roots**；栈上引用通过 ref_count 计入，理论前提是「每个栈引用都已 retain」。
+- 当前仅 2 处门禁：自动触发（`gcMaybeCollect`）与显式 `gc_collect_cycles`，均以 `multiActive()`（`worker_alive > 0`）整体停用。
+- 风险：若生成码存在「借用未 retain」的栈引用，CollectWhite 会提前释放（UAF）；Ref cell / by-ref 实参生命周期需专项审计。
+
+建议（D10）：
+- **A（推荐）**：先补「GC 期跨协程挂起引用」压力探针（worker 挂起且持有环时由 main 强制 `gc_collect_cycles`），确认无 UAF/无泄漏后移除 2 处门禁；保留开关可回退。
+- B：维持 D4=A（禁用），仅登记为已知限制。
+
+**L-2 平台验证**：x86_64-linux 需实机跑 49 枚面板（环境限制，未纳入本轮）。
+
+**实施追记（2026-11-12）**
+
+- **M3-1（D9=A）**：`STACK_SIZE` 256KB→**1MB**（≈500 层）；新增 `Coroutine.stack_peak`，在 `parkToDispatcher` 恢复后用保存的 SP 计算 `usable_top - sp` 取峰值（仅 asm 后端；ucontext 不采集）；保护页 fatal 文案改为 `peak_suspend=XKB / stack=1024KB`。
+  验证：`co_accept22a_deep_ok.php` 协程内 `deep(400)` 成功（256KB 时 ~120 层即崩）、main `deep(200)` 成功；`co_accept22b_overflow.php` 2000 层触发 guard，rc=255 且文案含 `stack=1024KB`。
+- **M3-3（D10=A）**：移除 `gcMaybeCollect` 与 `gcCollectCycles` 两处 `multiActive()` 门禁；`multiActive()` 保留作调度观测。
+  验证：`co_accept23_gc_multi.php` 5/5——挂起 worker 持环时 main 强制 GC 不误收、环脱链后 `collected>0`、协程内自调用 GC 不崩、2 万次环分配/释放触发自动 GC 阈值不崩。
+  回退：若未来引入「借用未 retain」的栈引用，恢复两处门禁即可。
+
 
 ## 6. 待评审决策点（交给老铁拍板）
 

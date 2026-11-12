@@ -14407,4 +14407,37 @@ M3-2 探针设计期发现的两枚**既有** codegen 缺陷已抽出独立工�
 - 探针设计期发现的两枚既有缺陷见 §279（与本批无关，待裁决）。
 
 
+## §281 M3-1 / M3-3 落地：栈扩容与多协程期 cycle-GC（2026-11-12）
+
+### 281.1 裁决
+
+- **D9=A**：M3-1 采用「静态预留 1MB + 栈水位上报」，不做倍增拷栈/分段栈。
+- **D10=A**：M3-3 先以压力探针验证，再移除多协程期 cycle-GC 门禁（保留回退）。
+
+### 281.2 实现
+
+| 文件 | 变更 |
+|---|---|
+| `src/aot/concurrency_runtime.zig` | `STACK_SIZE` 256KB→**1MB**；`Coroutine.stack_peak`；`ctxSp`/`recordStackPeak`（asm 后端采集）；`parkToDispatcher` 恢复后记录峰值；guard fatal 文案加 `peak_suspend`/`stack`；`multiActive` 注释更新（不再作 GC 门禁） |
+| `src/aot/runtime_lib_template.zig` | 移除 `gcMaybeCollect` / `gcCollectCycles` 两处 `multiActive()` 门禁 |
+| `co_accept22a_deep_ok.php`（新） | 协程内 `deep(400)` + main `deep(200)` |
+| `co_accept22b_overflow.php`（新） | 2000 层递归触发 guard（期望 rc=255，文案含 `stack=1024KB`） |
+| `co_accept23_gc_multi.php`（新） | 挂起持环 + main 强制 GC、环回收、协程内 GC、2 万次环 churn |
+| `scripts/run_co_panel.sh` | 面板 46 → **49 枚** |
+
+### 281.3 验证
+
+- G22a：`deep(400)`=400、main `deep(200)`=200（256KB 时 ~120 层即致命）。
+- G22b：rc=255，stderr `Fatal error: stack overflow in coroutine #1 (guard page hit; peak_suspend=0KB / stack=1024KB)`（递归未挂起 ⇒ 峰值 0 属预期；`stack=` 读数证明 1MB 生效）。
+- G23：5/5 PASS（挂起持环不误收、`collected>0`、协程内 GC 安全、自动 GC churn 安全）。
+- 全量面板 **49/49**；`zig build` / `zig build test` rc=0。
+
+### 281.4 边界
+
+- 水位仅在**挂起点**采样（无挂起的长递归不更新 `peak_suspend`，溢出时以 `stack=` 为准）。
+- ucontext 后端不采集水位（帧布局因平台而异）。
+- 后续：>500 层需求需再评审分段栈（拷栈已否决：by-ref 原始栈指针无栈图可修）。
+- M3-3 的安全前提是「栈引用均已 retain」；若未来引入借用引用，需恢复两处门禁（函数保留）。
+
+
 

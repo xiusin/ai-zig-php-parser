@@ -241,17 +241,38 @@ fn machineCtxSwitch(save: *MachineContext, restore: *MachineContext) void {
     }
 }
 
+/// 保存上下文中的栈指针（★M3-1 水位统计；ucontext 帧布局因平台而异 ⇒ 不采集）。
+fn ctxSp(ctx: *const MachineContext) usize {
+    switch (backend_effective) {
+        .@"asm" => return switch (native_arch) {
+            .aarch64 => @intCast(ctx.sp),
+            .x86_64 => @intCast(ctx.rsp),
+            else => @intCast(ctx.sp),
+        },
+        .ucontext => return 0,
+    }
+}
+
+/// ★M3-1（D9=A）：记录栈水位峰值（仅在挂起保存上下文后调用，至多 1 次比较）。
+fn recordStackPeak(coro: *Coroutine) void {
+    const st = coro.stack orelse return;
+    const sp = ctxSp(&coro.ctx);
+    if (sp == 0 or sp >= st.usable_top) return;
+    const used = st.usable_top - sp;
+    if (used > coro.stack_peak) coro.stack_peak = used;
+}
+
 // ============================================================================
-// 栈分配（64KB 定长 + 末尾保护页；设计 D2：M1 定长，M3 才评审扩容）
+// 栈分配（M3-1/D9=A：1MB 定长 + 低址保护页；按需驻留）
 // ============================================================================
 
-/// 每协程可用栈尺寸。
+/// 每协程可用栈尺寸（D9=A，2026-11-12：静态预留 1MB + 水位上报）。
 /// ★AOT-CODEGEN-012 组9 验收（L-3）：原 64KB 实测仅容纳 ~30 层 PHP 调用帧
-/// （AOT 每帧约 2KB：寄存器暂存 + Value 临时量），40 层即保护页致命，无法满足
-/// 「协程内正常业务调用（20+ 层）」；提升到 256KB（≈120 层）。
-/// 虚拟占用 256KB+1 页/协程（1 万协程 ≈ 2.6GB 虚拟，按需驻留——实测 RSS 与 64KB
-/// 时同级，因仅触碰实际使用页）；M3 动态扩容（D2 决议）仍按设计推进。
-pub const STACK_SIZE: usize = 256 * 1024;
+/// （AOT 每帧约 2KB），40 层即保护页致命；256KB ≈120 层。M3-1 采纳 D9=A：
+/// 抬到 1MB（≈500 层）。mmap 按需驻留（RSS 只计触碰页）：1 万协程 ≈10GB 虚拟、
+/// RSS 与 256KB 时同级。倍增拷栈因 by-ref 原始栈指针不可修（无栈图）而否决；
+/// 更深需求再评审分段栈。
+pub const STACK_SIZE: usize = 1024 * 1024;
 
 const StackAlloc = struct {
     /// 完整映射（含低址保护页）。
@@ -326,6 +347,9 @@ pub const Coroutine = struct {
     state_buf: [STATE_SNAPSHOT_CAPACITY]u8 align(16) = undefined,
     exec_ctx: ExecutionContext = .{},
     timer_fired: bool = false,
+    /// ★M3-1（D9=A）：栈水位峰值（字节，自 usable_top 向下）。挂起时在
+    /// parkToDispatcher 记录；保护页致命文案会带上该读数便于定位递归深度。
+    stack_peak: usize = 0,
     next_free: ?*Coroutine = null,
 
     pub fn init(allocator: Allocator, id: u64, func: *const fn (?*anyopaque) anyerror!void, ctx: ?*anyopaque) !*Coroutine {
@@ -779,6 +803,8 @@ const RealScheduler = struct {
         if (state_hooks) |h| h.save(&me.state_buf);
         me.exec_ctx = execution_context;
         machineCtxSwitch(&me.ctx, &self.dispatcher_ctx);
+        // ★M3-1（D9=A）：恢复时 me.ctx 仍保存着挂起瞬间的 SP ⇒ 记录水位峰值。
+        recordStackPeak(me);
     }
 
     fn resumeCoroutine(self: *Scheduler, coro: *Coroutine) void {
@@ -1212,7 +1238,7 @@ fn guardSegvHandler(sig: std.posix.SIG, info: *const std.posix.siginfo_t, _: ?*a
             if (coro.stack) |st| {
                 if (fault_addr >= st.guardStart() and fault_addr < st.guardEnd()) {
                     var buf: [160]u8 = undefined;
-                    const msg = std.fmt.bufPrint(&buf, "Fatal error: stack overflow in coroutine #{d} (guard page hit)\n", .{coro.id}) catch "Fatal error: coroutine stack overflow\n";
+                    const msg = std.fmt.bufPrint(&buf, "Fatal error: stack overflow in coroutine #{d} (guard page hit; peak_suspend={d}KB / stack={d}KB)\n", .{ coro.id, coro.stack_peak / 1024, STACK_SIZE / 1024 }) catch "Fatal error: coroutine stack overflow\n";
                     writeStderr(msg);
                     std.process.exit(255);
                 }
@@ -1388,7 +1414,9 @@ pub fn sleepNs(ns: u64) void {
     sleepRaw(ns);
 }
 
-/// 多协程活跃判定（D4=A：cycle-GC 在多协程活跃期禁用——worker 未全部结束即禁用窗口）。
+/// 多协程活跃判定（历史：D4=A 曾据此禁用 cycle-GC）。
+/// ★M3-3（D10=A，2026-11-12）：GC 为 trial-deletion（候选集，不扫栈 root），
+///   栈上引用经 ref_count 计入 ⇒ 两处 GC 门禁已移除；本函数仅保留作调度观测。
 pub fn multiActive() bool {
     if (enabled) {
         const sched = global_scheduler orelse return false;

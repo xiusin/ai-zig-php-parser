@@ -348,9 +348,9 @@ stateDiagram-v2
 | M2-2 | IO 非阻塞让出（NetPoller/kqueue） | 功能 | **已完成（2026-11-09，见 §14）**：落地 poll(2) NetPoller + 流族读写/echo 让出 + `stream_socket_pair` 面 | — | — |
 | M2-3 | `by_id` 完成 id 回收窗口 | 性能/内存 | **已完成（2026-11-10，见 §15）**：协程结束即摘除 `by_id` 映射；修复「表随 spawn 单调增长」与「结构复用后 join(旧 id) 误等新协程」 | — | — |
 | M2-4 | `go_wait_all` 超时参数 | API 完整性 | **已完成（2026-11-10，见 §15）**：`go_wait_all(?float $seconds = null): bool`（省略/null/负值无限等；0 立即检查；>0 至多等 N 秒） | — | — |
-| M3-1 | 栈扩容（D2=C→A） | 能力 | 未实现；定长 256KB（≈120 层） | P2 | 大 |
+| M3-1 | 栈扩容（D9=A） | 能力 | **已完成（2026-11-12，见 §17）**：静态预留 256KB→**1MB**（≈500 层）+ 栈水位上报（挂起时记录峰值）+ 溢出诊断附 `peak_suspend`/`stack`；倍增拷栈因 by-ref 栈指针不可修否决 | — | — |
 | M3-2 | 抢占/公平性（CPU 密集协程不饿死他者） | 调度 | **已完成（2026-11-11，见 §16）**：SIGVTALRM/ITIMER_VIRTUAL 10ms（D8=A）+ 17 处安全点插桩 + 模块级零开销门禁 + `--no-preempt` | — | — |
-| M3-3 | cycle-GC 多协程期恢复（D4=B，root 扩到各协程栈） | GC | 未实现；多协程活跃期 cycle-GC 停用（D4=A 取舍） | P2 | 大 |
+| M3-3 | cycle-GC 多协程期恢复（D10=A） | GC | **已完成（2026-11-12，见 §17）**：移除 `multiActive()` 两处门禁（自动触发 / 显式 `gc_collect_cycles`）；trial-deletion 候选集不扫栈 root，栈引用经 ref_count 计入 ⇒ 挂起协程持有的环判活 | — | — |
 | D-4 | 对象 `__destruct` 即时性 | GC | 已登记（工单 §275.4），**本轮未修**；无协程脚本同样复现，属既有对象 GC 缓冲行为 | P2 | 中 |
 
 ### 12.3 结论
@@ -540,5 +540,34 @@ M1 里程碑（Go 式协程内核 + 11 组真实程序验收 + 多协程能力�
 - `Go` 无 pcntl：若用户程序另用 SIGVTALRM，会与本机制冲突 ⇒ 用 `--no-preempt` 关闭。
 - Windows 不支持 setitimer/SIGVTALRM，本批不覆盖。
 - 过程中发现两枚**既有** codegen 缺陷（`$GLOBALS['x']++` 不回写、`while` 内嵌 `for` 外层累加器变 NULL），`--no-preempt` 下同样复现，与本批无关，已登记工单 §279 待裁决。
+
+---
+
+## 17. M3-1 / M3-3 落地（2026-11-12，D9=A / D10=A）
+
+### 17.1 M3-1 栈扩容 + 水位
+
+| 项 | 内容 |
+|---|---|
+| 扩容 | `STACK_SIZE` 256KB → **1MB**（≈500 层，按 ~2KB/帧）；mmap 按需驻留，RSS 不随预留增长（1 万协程 ≈10GB 虚拟） |
+| 水位 | `Coroutine.stack_peak`；`parkToDispatcher` 恢复后用保存 SP 计算 `usable_top - sp` 取峰值（每次挂起 1 次比较；仅 asm 后端，ucontext 不采集） |
+| 诊断 | guard fatal 文案：`peak_suspend=XKB / stack=1024KB` |
+| 否决路线 | 倍增拷栈：by-ref 形参/`&$var` 调用期持有指向调用者栈槽的原始 `*Value`，无栈图可修正 ⇒ 必悬空；分段栈需汇编跳板，后续按需评审 |
+
+验证：`co_accept22a_deep_ok.php` 协程内 `deep(400)` 成功（256KB 时 ~120 层即保护页致命）；`co_accept22b_overflow.php` 2000 层触发 guard，rc=255，文案含 `stack=1024KB`。
+
+### 17.2 M3-3 多协程期 cycle-GC
+
+- 移除两处 `multiActive()` 门禁：`gcMaybeCollect`（自动触发）与 `gcCollectCycles`（显式 `gc_collect_cycles`）。
+- 依据：GC 是 **trial-deletion**（MarkGray 递减内部引用 → Scan 按 ref_count 残留判黑 → CollectWhite），**不依赖栈 root 枚举**；挂起协程栈上的引用在赋值/PHI 处已 retain ⇒ 判黑存活。
+- 回退：`multiActive()` 保留；若未来引入「借用未 retain」的栈引用，恢复两处门禁即可。
+
+验证（`co_accept23_gc_multi.php` 5/5）：a) worker 挂起持环时 main 强制 GC，恢复后对象可读；b) 环脱链后 `collected>0`；c) 协程内自调用 GC 不崩且对象可用；d) 2 万次环分配/释放触发自动 GC 阈值不崩。
+
+### 17.3 回归
+
+- 新探针 G22a / G22b / G23：3/3 PASS（G22b 期望 rc=255）。
+- 全量协程探针面板：**49/49 PASS**。
+- `zig build` / `zig build test`：rc=0。
 
 

@@ -1635,9 +1635,9 @@ fn gcBufferClosure(c: *PHPClosure) void {
 
 fn gcMaybeCollect() void {
     if (gc_in_progress or !gc_enabled) return;
-    // ★Go 式协程 M1（D4=A）：多协程活跃期禁用 cycle 收集——root 集只覆盖 main 栈，
-    //   挂起协程栈上的值可能被误判为循环垃圾；worker 全部结束后窗口自动恢复。
-    if (concurrency.multiActive()) return;
+    // ★M3-3（D10=A，2026-11-12）：移除多协程活跃期门禁。cycle-GC 为 trial-deletion
+    //   （候选集遍历，不扫栈 root）：挂起协程栈上的引用以 ref_count 计入，MarkGray
+    //   递减内部引用后仍 >0 ⇒ 判黑存活，不会被误收。
     gc_release_events += 1;
     if (cycle_roots.items.len >= GC_ROOT_THRESHOLD or gc_release_events >= GC_RELEASE_EVENT_THRESHOLD) {
         _ = gcCollectCycles(false);
@@ -1646,8 +1646,6 @@ fn gcMaybeCollect() void {
 
 fn gcCollectCycles(force: bool) usize {
     if (gc_in_progress) return 0;
-    // ★Go 式协程 M1（D4=A）：显式 gc_collect_cycles() 同样在多协程窗口停用（无法安全扫 root）。
-    if (concurrency.multiActive()) return 0;
     if (!force) {
         if (!gc_enabled) return 0;
         if (cycle_roots.items.len < GC_ROOT_THRESHOLD and gc_release_events < GC_RELEASE_EVENT_THRESHOLD) return 0;
