@@ -117,4 +117,47 @@ go('coro_nested', $ev);
 t("b.coro_nested", $ev->recv() === 49500000);
 go_wait_all();
 
+// ---- c) $GLOBALS 嵌套容器 / 追加 / 自动建链（★AOT-CODEGEN-014 续）----
+$GLOBALS['c_arr'] = ['b' => 1];
+$GLOBALS['c_arr'][] = 10;
+t("c.main_append", $GLOBALS['c_arr'][0] === 10 && $c_arr[0] === 10);
+
+$GLOBALS['c_g'] = ['x' => 1];
+$GLOBALS['c_g']['x']++;
+$GLOBALS['c_g']['x'] += 5;
+t("c.nested_rmw", $c_g['x'] === 7);
+
+$GLOBALS['c_deep'] = [];
+$GLOBALS['c_deep']['a']['b'] = 3;
+$GLOBALS['c_deep']['a']['n'] = 1;
+$GLOBALS['c_deep']['a']['n'] += 2;
+$GLOBALS['c_deep']['a']['s'] = "x";
+$GLOBALS['c_deep']['a']['s'] .= "y";
+t("c.deep_set_add_dot", $c_deep['a']['b'] === 3 && $c_deep['a']['n'] === 3 && $c_deep['a']['s'] === "xy");
+
+$GLOBALS['c_auto']['k']++;
+t("c.autoviv_inc", isset($c_auto) && $c_auto['k'] === 1);
+
+$GLOBALS['c_append_undef'][] = 8;
+t("c.append_undef", isset($c_append_undef) && $c_append_undef[0] === 8);
+
+function fn_globals_deep() {
+    $GLOBALS['c_fn']['a']['b'] = 4;
+    $GLOBALS['c_fn']['a']['b']++;
+    $GLOBALS['c_fn']['list'][] = "z";
+    return $GLOBALS['c_fn']['a']['b'];
+}
+$r = fn_globals_deep();
+t("c.fn_deep", $r === 5 && $c_fn['a']['b'] === 5 && $c_fn['list'][0] === "z");
+
+function coro_globals_nested() {
+    for ($i = 0; $i < 4; $i++) {
+        $GLOBALS['c_coro']['n'] += 2;
+        $GLOBALS['c_coro']['list'][] = $i;
+    }
+}
+go('coro_globals_nested');
+go_wait_all();
+t("c.coro_nested", $GLOBALS['c_coro']['n'] === 8 && count($c_coro['list']) === 4);
+
 echo "G21 DONE\n";

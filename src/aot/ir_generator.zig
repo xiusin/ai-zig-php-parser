@@ -5003,6 +5003,10 @@ pub const IRGenerator = struct {
                 _ = try self.emit(.{ .global_set_dynamic = .{ .name_reg = name_reg, .value = value_reg } }, null);
             },
             .array_access => {
+                // ★AOT-CODEGEN-014（续）：$GLOBALS 根链（单键/嵌套/追加/自动建链）统一写回全局表。
+                if (try self.tryEmitGlobalsElementWrite(target_node, value_reg)) {
+                    return value_reg;
+                }
                 // 递归收集所有嵌套的键
                 var keys: std.ArrayList(Register) = .empty;
                 defer keys.deinit(self.allocator);
@@ -5022,17 +5026,7 @@ pub const IRGenerator = struct {
                     current = target_expr.?;
                 }
 
-                // 特殊处理: $GLOBALS['var'] = value → global_set("$var", value)
                 const base_target = self.getNode(current.data.array_access.target);
-                if (base_target != null and base_target.?.tag == .variable) {
-                    const var_name = self.getString(base_target.?.data.variable.name);
-                    if (std.mem.eql(u8, var_name, "$GLOBALS") and keys.items.len == 1 and !is_push_assignment) {
-                        // $GLOBALS['key'] = value: 转换为 global_set_dynamic
-                        // 键需要加上 $ 前缀
-                        _ = try self.emit(.{ .global_set_dynamic = .{ .name_reg = keys.items[0], .value = value_reg } }, null);
-                        return value_reg;
-                    }
-                }
 
                 // 特殊处理: $obj->prop[] = value 或 $obj->prop[key] = value
                 // 需要使用 php_property_array_push/php_property_array_set 来正确处理COW
@@ -7014,18 +7008,112 @@ pub const IRGenerator = struct {
         return self.emitWithResult(.{ .phi = .{ .incoming = incoming } }, .php_value);
     }
 
-    /// ★AOT-CODEGEN-014-A：`$GLOBALS['k']` 系写回统一走 global_set_dynamic。
+    /// ★AOT-CODEGEN-014（A/续）：`$GLOBALS` 根链写回统一走全局表。
     ///   背景：$GLOBALS 数组是 global_vars 的派生快照（读时重建），直接 array_set 会
-    ///   写进快照副本并丢失；global_set_dynamic 会按需补 `$` 前缀写回全局表（含 ++/+=）。
-    ///   返回 true 表示已发出写入（调用方不得再发 array_set）。
+    ///   写进快照副本并丢失；`array_push` 在共享数组（rc>2）上还会克隆到临时寄存器。
+    ///   形态分派：
+    ///     ① `$GLOBALS[k0]` 单键非追加 → global_set_dynamic（既有热路径，自带建键）；
+    ///     ② `$GLOBALS[k0][k1]... = v` / `...[] = v` → RMW：读根（缺失则新建数组）→
+    ///        逐层 array_ensure → array_set/array_push → 自内向外回写 → global_set_dynamic(k0)。
+    ///   返回 true 表示已发出写入（调用方不得再发 array_set / 变量写回）。
     fn tryEmitGlobalsElementWrite(self: *Self, target_node: *const Node, value_reg: Register) !bool {
         if (target_node.tag != .array_access) return false;
-        const idx = target_node.data.array_access.index orelse return false;
-        const base = self.getNode(target_node.data.array_access.target) orelse return false;
-        if (base.tag != .variable) return false;
-        if (!std.mem.eql(u8, self.getString(base.data.variable.name), "$GLOBALS")) return false;
-        const key_reg = try self.generateExpression(idx);
-        _ = try self.emit(.{ .global_set_dynamic = .{ .name_reg = key_reg, .value = value_reg } }, null);
+
+        // ① 结构校验：链根必须是变量 $GLOBALS；此阶段不评估键表达式（避免误消费副作用）。
+        var depth: usize = 0;
+        var has_push = false;
+        {
+            var probe = target_node;
+            while (true) {
+                if (probe.tag != .array_access) return false;
+                depth += 1;
+                if (probe.data.array_access.index == null) has_push = true;
+                const t = self.getNode(probe.data.array_access.target) orelse return false;
+                if (t.tag == .variable) {
+                    if (!std.mem.eql(u8, self.getString(t.data.variable.name), "$GLOBALS")) return false;
+                    break;
+                }
+                if (t.tag != .array_access) return false;
+                probe = t;
+            }
+        }
+        if (depth == 0) return false;
+
+        // ② 收集键：外层→内层评估、插入头部 ⇒ 得「根→叶」顺序（与简单赋值既有口径一致）。
+        var keys: std.ArrayList(Register) = .empty;
+        defer keys.deinit(self.allocator);
+        {
+            var probe = target_node;
+            while (probe.tag == .array_access) {
+                if (probe.data.array_access.index) |idx| {
+                    const key_reg = try self.generateExpression(idx);
+                    try keys.insert(self.allocator, 0, key_reg);
+                }
+                const t = self.getNode(probe.data.array_access.target) orelse break;
+                if (t.tag != .array_access) break;
+                probe = t;
+            }
+        }
+        if (keys.items.len == 0) return false;
+        const k0 = keys.items[0];
+
+        // ③ 单键非追加：保持原有最简路径（global_set_dynamic 自带建键，无额外指令）。
+        if (keys.items.len == 1 and !has_push) {
+            _ = try self.emit(.{ .global_set_dynamic = .{ .name_reg = k0, .value = value_reg } }, null);
+            return true;
+        }
+
+        // ④ 链式/追加：读根值；缺失（null）⇒ 新建数组按 PHP 自动建链语义补位。
+        const base_raw = try self.emitWithResult(.{ .global_get_dynamic = .{ .name_reg = k0 } }, .php_value);
+        const null_reg = try self.emitWithResult(.{ .const_null = {} }, .php_value);
+        const is_null = try self.emitWithResult(.{ .identical = .{ .lhs = base_raw, .rhs = null_reg } }, .php_value);
+        const fresh = try self.emitWithResult(.{ .array_new = .{ .capacity = 8 } }, .php_value);
+        const base = try self.emitWithResult(.{ .select = .{
+            .cond = is_null,
+            .then_value = fresh,
+            .else_value = base_raw,
+        } }, .php_value);
+
+        // ⑤ 逐层 ensure（追加到叶层；赋值到叶的父层）后写叶。
+        var intermediates: std.ArrayListUnmanaged(Register) = .empty;
+        defer intermediates.deinit(self.allocator);
+        var cur = base;
+        var level: usize = 0; // 已 ensure 的层数（cur 在链中的深度）
+        if (has_push) {
+            var i: usize = 1;
+            while (i < keys.items.len) : (i += 1) {
+                cur = try self.emitWithResult(.{ .array_ensure = .{ .array = cur, .key = keys.items[i] } }, .php_value);
+                try intermediates.append(self.allocator, cur);
+                level += 1;
+            }
+            _ = try self.emit(.{ .array_push = .{ .array = cur, .value = value_reg } }, null);
+        } else {
+            var i: usize = 1;
+            while (i + 1 < keys.items.len) : (i += 1) {
+                cur = try self.emitWithResult(.{ .array_ensure = .{ .array = cur, .key = keys.items[i] } }, .php_value);
+                try intermediates.append(self.allocator, cur);
+                level += 1;
+            }
+            _ = try self.emit(.{ .array_set = .{
+                .array = cur,
+                .key = keys.items[keys.items.len - 1],
+                .value = value_reg,
+            } }, null);
+        }
+
+        // ⑥ 自内向外回写（子数组可能因 COW 被克隆到新寄存器），最后落全局表。
+        var wb = cur;
+        var lvl = level;
+        while (lvl >= 1) : (lvl -= 1) {
+            const parent = if (lvl == 1) base else intermediates.items[lvl - 2];
+            _ = try self.emit(.{ .array_set = .{
+                .array = parent,
+                .key = keys.items[lvl],
+                .value = wb,
+            } }, null);
+            wb = parent;
+        }
+        _ = try self.emit(.{ .global_set_dynamic = .{ .name_reg = k0, .value = base } }, null);
         return true;
     }
 

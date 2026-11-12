@@ -149,3 +149,39 @@ var_dump(f());
 | 协程探针面板（含 G20 抢占 / G21 本修复） | **46/46 PASS** |
 | `fuzzy_scripts_720/pass` 嵌套循环抽样 | **29/29 PASS**（0 fail / 0 skip；抽样含 f061 图算法、f177 图遍历、f178 数值精度等） |
 | `zig build` / `zig build test` | rc=0 / rc=0 |
+
+---
+
+## 六、续修：`$GLOBALS` 嵌套容器 / 追加 / 自动建链（2026-11-12 第二批）
+
+### 6.1 复现与隔离读数
+
+| 形态 | PHP 8.5.8 | 修复前 AOT |
+|---|---|---|
+| `$a = ['b'=>1]; $GLOBALS['a']['b']++;` | `$a['b']==2` | ✓ 一致（共享数组原地变更） |
+| `$GLOBALS['a']['c']['d'] = 3;` | 自动建链 | ✓ 一致 |
+| `$GLOBALS['a'][] = 10;` | 追加到 `$a` | ✗ **丢失**（`$a` 不变） |
+| `$GLOBALS['u']['k']++;`（`$u` 未定义） | `$u == ['k'=>1]` | ✗ **`$u` 仍未定义** |
+| `$GLOBALS['v'][] = 8;`（`$v` 未定义） | `$v == [8]` | ✗ **`$v` 仍未定义** |
+| `$q['k']++;`（`$q` 未定义，普通变量） | `$q == ['k'=>1]` | ✗ 仍 NULL（**通用缺陷，本批未修，见 6.4**） |
+
+### 6.2 根因
+
+1. **追加丢失**：`array_push` 对非 alloca 数组在 `ref_count > 2` 时克隆到临时寄存器（AOT-COW-001）；`$a` 在全局表与 `$GLOBALS` 快照中各持一份 ⇒ rc≥3 ⇒ 克隆后追加到克隆，原数组不变。而简单赋值的 push 分支收尾写回的是 `global_set("$GLOBALS", …)`（错误名字），全局表从未收到克隆。
+2. **嵌套无写回、缺失根无建链**：简单赋值对多层 `$GLOBALS[...]` 走 `array_ensure + array_set`，依赖「快照数组与全局数组同指针、原地变更」的巧合；根为 null 时 `array_ensure` 只告警返回 null、`array_set` 跳过 ⇒ 写值丢失且不建链。
+
+### 6.3 修复（`src/aot/ir_generator.zig`）
+
+- 扩展 `tryEmitGlobalsElementWrite` 为**链式写回**：
+  - ① 结构校验链根为 `$GLOBALS`（不评估键表达式）；
+  - ② 键按「根→叶」收集；
+  - ③ 单键非追加保持原 `global_set_dynamic` 热路径（零额外指令）；
+  - ④ 链式/追加：`global_get_dynamic(k0)` 读根 → `identical(null)` + `select` + `array_new` 完成**缺失根建链** → 逐层 `array_ensure` → `array_set`/`array_push` → **自内向外回写** → `global_set_dynamic(k0)` 落全局表。
+- 简单赋值 `.array_access` 分支在收集键前先调用该函数（命中即返回），替换原「仅单键」特判；前置/后置 `++/--`、语句/表达式复合赋值的 4 个写回点沿用同一函数 ⇒ 全形态同口径。
+
+### 6.4 验证与边界
+
+- 新探针组 G21-c（7 项）：`main_append` / `nested_rmw` / `deep_set_add_dot` / `autoviv_inc` / `append_undef` / `fn_deep` / `coro_nested` 全 PASS（G21 合计 **19/19**）。
+- 三维链对拍（缺失根 / 中间层缺失 / 已有根）5/5 与 PHP 一致。
+- 边界：缺失根的告警序列仍为 AOT 既有口径（`Undefined array key X` + `Trying to access array offset on null`，PHP 为 `Undefined global variable $X`）——值语义一致，措辞差异登记为已知豁免。
+- **未修**：普通变量 `$q['k']++`（`$q` 未定义）仍不建链（通用 lvalue 路径，需评估对 `$arr[$k]++` 热路径的影响后再动，避免无回归覆盖下的风险扩散）。
