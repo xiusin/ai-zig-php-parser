@@ -262,6 +262,18 @@ fn recordStackPeak(coro: *Coroutine) void {
     if (used > coro.stack_peak) coro.stack_peak = used;
 }
 
+/// ★M3-1：`Q4_STACK_DEBUG=1` 时协程结束打印水位（stderr）。默认关闭且结果缓存 ⇒ 零成本。
+var stack_debug_state: u8 = 0; // 0=未探测 1=开 2=关
+fn stackDebugEnabled() bool {
+    if (stack_debug_state != 0) return stack_debug_state == 1;
+    const on = if (std.c.getenv("Q4_STACK_DEBUG")) |p| blk: {
+        const s = std.mem.span(p);
+        break :blk std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "true");
+    } else false;
+    stack_debug_state = if (on) 1 else 2;
+    return on;
+}
+
 // ============================================================================
 // 栈分配（M3-1/D9=A：1MB 定长 + 低址保护页；按需驻留）
 // ============================================================================
@@ -981,6 +993,15 @@ const RealScheduler = struct {
         _ = self.by_id.remove(coro.id);
         // ★M3-2：最后一个 worker 结束 ⇒ 撤计时器（无可调度对象）。
         if (!coro.is_main and self.worker_alive == 0) preemptDisarm();
+        // ★M3-1：可选水位输出（Q4_STACK_DEBUG=1；默认零成本）。
+        if (stackDebugEnabled()) {
+            std.debug.print("[q4-stack] coro #{d}{s} peak={d}KB / stack={d}KB\n", .{
+                coro.id,
+                if (coro.is_main) " (main)" else "",
+                coro.stack_peak / 1024,
+                STACK_SIZE / 1024,
+            });
+        }
         // 栈与结构入复用自由链（保留 mapping，避免 mmap/mprotect 抖动）
         coro.next_free = self.free_list;
         self.free_list = coro;

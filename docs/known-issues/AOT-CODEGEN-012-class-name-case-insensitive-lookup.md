@@ -14439,5 +14439,16 @@ M3-2 探针设计期发现的两枚**既有** codegen 缺陷已抽出独立工�
 - 后续：>500 层需求需再评审分段栈（拷栈已否决：by-ref 原始栈指针无栈图可修）。
 - M3-3 的安全前提是「栈引用均已 retain」；若未来引入借用引用，需恢复两处门禁（函数保留）。
 
+### 281.5 后续增强（2026-11-12 续）
+
+| 项 | 内容 |
+|---|---|
+| 水位调试输出 | `Q4_STACK_DEBUG=1`（或 `true`）⇒ 协程收尾打印 `[q4-stack] coro #<id>[ (main)] peak=<X>KB / stack=<Y>KB`；`std.c.getenv` 探测结果缓存，默认零输出 |
+| GC 压力例 G24 | `co_accept24_gc_stress.php`：4 worker × 50 轮 × 500 自引用环 + main 20 轮强制 GC；断言求和精确 6,237,500 与 `$forced>0` |
+| 面板 | 49 → **50 枚** |
+
+读数：默认运行 stderr 无 `q4-stack`；`Q4_STACK_DEBUG=1` 输出 `[q4-stack] coro #1 peak=0KB / stack=1024KB`（无挂起 ⇒ 峰值 0 属预期）；G24 `ok a.sums_exact` / `ok b.forced_collected` / rc=0；全量面板 **50/50 PASS**（fail=0 / skipped=0）。
+- 分段栈评审：**暂不实施**（触发条件 >500 层真实需求；实施要点见设计稿 §5 实施追记）。
+
 
 

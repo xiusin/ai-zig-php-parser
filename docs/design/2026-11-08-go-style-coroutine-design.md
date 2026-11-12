@@ -263,6 +263,9 @@ flowchart TD
 - **M3-3（D10=A）**：移除 `gcMaybeCollect` 与 `gcCollectCycles` 两处 `multiActive()` 门禁；`multiActive()` 保留作调度观测。
   验证：`co_accept23_gc_multi.php` 5/5——挂起 worker 持环时 main 强制 GC 不误收、环脱链后 `collected>0`、协程内自调用 GC 不崩、2 万次环分配/释放触发自动 GC 阈值不崩。
   回退：若未来引入「借用未 retain」的栈引用，恢复两处门禁即可。
+- **M3-1 后续增强（2026-11-12 续）**：水位接入调试输出——环境变量 `Q4_STACK_DEBUG=1`（或 `true`）时，协程收尾向 stderr 打印 `[q4-stack] coro #<id>[ (main)] peak=<X>KB / stack=<Y>KB`；环境探测结果缓存于 `stack_debug_state`（0=未探测 / 1=开 / 2=关），默认路径仅一次分支，无输出开销。
+- **M3-3 压力补强（2026-11-12 续）**：新增 `co_accept24_gc_stress.php`——4 worker × 50 轮 × 500 个自引用环（每 worker 25,000 个环），main 20 轮 `usleep(2ms)` + 强制 `gc_collect_cycles()`；断言各 worker 求和精确（6,237,500 = 50×499×250）且 `$forced>0`。实测 `ok a.sums_exact` / `ok b.forced_collected` / rc=0。
+- **分段栈评审结论（2026-11-12，Q4 建议项）**：**暂不实施**。触发条件：出现 >500 层真实 PHP 调用深度需求（1MB ÷ ~2KB/帧）。实施要点留档：① 生成函数序言插「栈余量检查」（`sp - usable_base < 阈值` ⇒ morestack）；② morestack 需保留已入栈局部值的搬迁语义（帧内偏移不可全部静态重写）；③ by-ref 原始栈指针（`&$x` / by-ref 实参）会跨栈段悬空——须先把「调用期裸栈指针」改为堆 cell 或引入栈图，否则与倍增拷栈同因否决；④ 与 M3-2 抢占安全点共存需复核（morestack 分支亦是安全点候选）。
 
 
 ## 6. 待评审决策点（交给老铁拍板）

@@ -567,7 +567,19 @@ M1 里程碑（Go 式协程内核 + 11 组真实程序验收 + 多协程能力�
 ### 17.3 回归
 
 - 新探针 G22a / G22b / G23：3/3 PASS（G22b 期望 rc=255）。
-- 全量协程探针面板：**49/49 PASS**。
+- 全量协程探针面板：**49/49 PASS**（be86ce6 时点读数）。
 - `zig build` / `zig build test`：rc=0。
+
+### 17.4 后续增强（2026-11-12 续，批次 M3-1/M3-3 收尾）
+
+| 项 | 内容 |
+|---|---|
+| 水位调试输出 | `Q4_STACK_DEBUG=1`（或 `true`，`std.c.getenv` 探测后缓存）⇒ 协程收尾向 stderr 打印 `[q4-stack] coro #<id>[ (main)] peak=<X>KB / stack=<Y>KB`；默认路径一次状态分支、无输出 |
+| GC+协程压力例 | `co_accept24_gc_stress.php`：4 worker × 50 轮 × 500 自引用环 + main 20 轮 `usleep(2ms)` + 强制 `gc_collect_cycles()`；断言每 worker 求和精确 6,237,500 与 `$forced>0` |
+| 面板 | 49 → **50 枚**（G24 入列） |
+| 分段栈评审 | 结论：**暂不实施**；触发条件 >500 层真实需求，实施要点留档于设计稿 §5 实施追记（by-ref 裸栈指针需先消除） |
+
+实测读数：默认运行 stderr 无 `q4-stack` 行（grep 计数 0）；`Q4_STACK_DEBUG=1` 下 `[q4-stack] coro #1 peak=0KB / stack=1024KB`（G22a 协程无挂起 ⇒ 峰值 0 属预期）；G24 输出 `ok a.sums_exact` / `ok b.forced_collected` / rc=0。
+全量面板：**50/50 PASS**（`SUMMARY pass=50 fail=0 total=50 skipped=0`）；`zig build` / `zig build test` rc=0。
 
 
