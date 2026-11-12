@@ -14361,13 +14361,15 @@ M1 协程专项窗口期（模板禁改）内的纯取证批，R-344c「catch �
 - 仍开放：M3-1 栈扩容 / M3-2 抢占公平性 / M3-3 多协程期 cycle-GC（均大改，另行立项）；L-2 x86_64-linux 实机验证（环境限制）。
 
 
-## §279 已独立立项：AOT-CODEGEN-014（2026-11-12）
+## §279 已独立立项并修复：AOT-CODEGEN-014（2026-11-12）
 
-M3-2 探针设计期发现的两枚**既有** codegen 缺陷已抽出独立工单，复现/读数/疑似根因/处置建议见：
+M3-2 探针设计期发现的两枚**既有** codegen 缺陷已抽出独立工单并修复，复现/读数/根因/修复/回归见：
 
-- [AOT-CODEGEN-014：`$GLOBALS[...]++` 不回写 & `while` 内嵌 `for` 外层累加器变 NULL](AOT-CODEGEN-014-globals-incr-writeback-and-while-nested-for-null.md)
+- [AOT-CODEGEN-014：`$GLOBALS[...]++` 不回写 & `while` 内嵌 `for` 外层累加器变 NULL](AOT-CODEGEN-014-globals-incr-writeback-and-while-nested-for-null.md)（状态：✅ 已修复）
 
-本批（M3-2）未修；`co_accept20_preempt.php` 已刻意绕开这两种写法（单层 `for`），不阻塞抢占验证。
+修复要点：① `$GLOBALS[k]` 的 ++/--/复合赋值统一走 `global_set_dynamic`（写回 `global_vars`）；
+② `generateForFromLabels` 嵌套分支的 `last_be` 下界与 `walk_end` 截断修正（内层循环不再丢失）。
+回归探针：`co_accept21_codegen_regressions.php`（已纳入面板）。
 
 
 ## §280 M3-2 落地：抢占公平性（2026-11-11）

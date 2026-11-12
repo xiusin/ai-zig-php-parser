@@ -1,5 +1,5 @@
 #!/bin/bash
-# 协程探针全量面板（45 枚 co_*.php）：串行编译 + 运行 + 期望退出码校验
+# 协程探针全量面板（46 枚 co_*.php）：串行编译 + 运行 + 期望退出码校验
 #
 # 设计约束（规避本机资源竞争导致的 0 字节产物）：
 #   1. **串行**编译/运行——并行 `zig build-exe` 在负载高时会出现 0 字节可执行文件；
@@ -10,7 +10,7 @@
 #   5. 编译成功但产物为 0 字节 ⇒ 自动重编一次；编译超时不重试（避免二次空烧）。
 #
 # 用法：
-#   scripts/run_co_panel.sh                 # 全量 45 枚
+#   scripts/run_co_panel.sh                 # 全量 46 枚
 #   scripts/run_co_panel.sh --only accept19 # 仅文件名匹配该正则的探针
 #   scripts/run_co_panel.sh --keep          # 保留 temp_dir（失败取证用）
 #
@@ -95,6 +95,7 @@ PROBES=(
     "co_accept18c_waitall_fatal.php:255"
     "co_accept19_io_echo.php:0"
     "co_accept20_preempt.php:0"
+    "co_accept21_codegen_regressions.php:0"
     "co_pingpong.php:0"
     "co_fanin.php:0"
     "co_join_order.php:0"

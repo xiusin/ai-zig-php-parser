@@ -15951,7 +15951,11 @@ pub const NativeLinker = struct {
                         // 修复：迭代扩展 last_be 以包含内层控制结构的所有块。
                         // IR 优化器可能将内层循环的块（如 for_body_）放在外层 for_exit_ 之后，
                         // 导致单次扫描无法覆盖所有内层块。迭代扩展直到 last_be 稳定。
-                        var last_be: usize = exit_idx;
+                        // ★AOT-CODEGEN-014-B：exit 可能排在 body 之前（循环位于外层循环体尾，
+                        //   假边直回外层 cond，如 while_cond_0）。窗口下界必须是 body_idx，
+                        //   否则 last_be < body_idx ⇒ walk 区间为空 ⇒ 内层循环整段丢失
+                        //   （累加器永不更新，最终返回 NULL）。
+                        var last_be: usize = @max(exit_idx, body_idx);
                         var changed = true;
                         const for_exit_ptr_be = func.blocks.items[exit_idx];
                         while (changed) {
@@ -16028,7 +16032,11 @@ pub const NativeLinker = struct {
                         const parent_latch_exit_be = exit_idx < cond_idx and has_parent_loop_be and
                             (std.mem.startsWith(u8, for_exit_ptr_be.label, "for_loop_") or
                              std.mem.startsWith(u8, for_exit_ptr_be.label, "foreach_increment_"));
-                        const walk_end_be = if (parent_latch_exit_be)
+                        const walk_end_be = if (parent_latch_exit_be or
+                            // ★AOT-CODEGEN-014-B：调用方给的 end_idx 落在 body 上/之前
+                            //   （外层循环体尾的 for，range 无法覆盖内层 spill 区）时，
+                            //   last_be 已按嵌套区域规则扩展过 ⇒ 以 last_be+1 为准。
+                            (last_be > end_idx and end_idx <= body_idx))
                             @min(func.blocks.items.len, last_be + 1)
                         else
                             @min(end_idx, last_be + 1);

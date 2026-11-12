@@ -2,7 +2,7 @@
 
 **问题 ID**: AOT-CODEGEN-014
 **优先级**: P0（高，静默错值）
-**状态**: 未修复（2026-11-11 登记，待排期）
+**状态**: ✅ 已修复（2026-11-12）
 **发现日期**: 2026-11-11
 **发现场景**: M3-2 抢占公平性验收探针 `co_accept20_preempt.php` 设计期（`--no-preempt` 零插桩下同样复现，与 M3-2 无关）
 **来源登记**: 主工单 [AOT-CODEGEN-012 §279](AOT-CODEGEN-012-class-name-case-insensitive-lookup.md)（已抽出独立立项）
@@ -115,3 +115,37 @@ var_dump(f());
 
 - 本工单两例均为**既有**缺陷：在 M3-2 之前的编译路径上同样复现（`--no-preempt`、无协程变体均可复现）。
 - M3-2 验收探针 `co_accept20_preempt.php` 已刻意绕开这两种写法（单层 `for`），不阻塞抢占验证。
+
+---
+
+## 五、根因与修复（2026-11-12）
+
+### 5.1 014-A：`$GLOBALS[...]++` 不回写
+
+**根因**：`$GLOBALS` 数组是 `global_vars` 的**派生快照**（`getGlobalVar("$GLOBALS")` 每次读都 `syncGlobalsArray()` 清空重建）。简单赋值 `$GLOBALS[k] = v` 早在 IR 生成层被特判为 `global_set_dynamic`（`ir_generator.zig` 简单赋值分支），但 `++`/`--`/`+=`/`.=` 走的是 `array.get + php_increment/add + array.set` ⇒ 写入落在随时会被重建覆盖的快照副本上，全局表 `global_vars` 从未更新（读回时重建又回到旧值，故表现为恒 0）。
+
+**修复**（`src/aot/ir_generator.zig`）：
+- 新增 `tryEmitGlobalsElementWrite(target_node, value_reg)`：识别 `$GLOBALS[<单键>]` 左值，统一发 `global_set_dynamic`（按需补 `$` 前缀写回 `global_vars`）。
+- 四个写回点全部接入：前置 `++/--`、后置 `++/--`、语句形复合赋值、表达式形复合赋值。
+- `$GLOBALS` 读路径保持不变（仍由 `syncGlobalsArray` 从 `global_vars` 派生）⇒ `$x = 7; $GLOBALS['x']` 与 `$GLOBALS['x'] = 9; $x` 双向一致。
+
+**验证**：main/普通函数/协程三上下文、`++`/前置 `++`/`+=`/`.=`/双向同步共 11 项，AOT 与 PHP 逐项一致（见 `co_accept21_codegen_regressions.php` a 组）。
+
+### 5.2 014-B：`while` 内嵌 `for` 外层累加器 NULL
+
+**根因**：`generateForFromLabels`（`native_linker.zig`）的「body 终止符 br 到非 exit/cond/loop ⇒ 嵌套控制流」分支，把 `last_be` 初始化为 `exit_idx`。当 for 是外层循环体的最后一条语句时，其「出口」是**外层循环的条件块**（如 `while_cond_0`），在块序中排在 for **之前** ⇒ `last_be < body_idx`，随后 `walk_end = min(end_idx, last_be + 1)` 折叠到 ≤ body_idx，递归步进区间为空 ⇒ **整个内层循环块从未发射**（累加器永不更新，最终返回 NULL）。IR 层与优化器输出均正确（双循环 + add 指令俱在），缺陷纯在发射器。
+
+**修复**（`src/aot/native_linker.zig`）：
+1. `last_be` 初值改为 `@max(exit_idx, body_idx)`（出口早于 body 时以 body 为窗口下界）。
+2. 当调用方 `end_idx <= body_idx`（区间连 body 都盖不住）且 `last_be` 已按嵌套规则扩展时，`walk_end_be` 改以 `last_be + 1` 为准，避免 spill 区被截断。
+
+**验证**：`while(true)+break` × 双层 for（2691000000）、time-budget while × 双层 for（非 NULL 且为 90000 整数倍）、while×while、for×while、foreach×for、三层 for 嵌套、协程内 while×双层 for（49500000），AOT 与 PHP 全部一致（见 `co_accept21_codegen_regressions.php` b 组）。
+
+### 5.3 回归（2026-11-12 实测）
+
+| 项 | 结果 |
+|---|---|
+| `co_accept21_codegen_regressions.php`（新增 G21） | **12/12 PASS**（a 组 7 + b 组 5） |
+| 协程探针面板（含 G20 抢占 / G21 本修复） | **46/46 PASS** |
+| `fuzzy_scripts_720/pass` 嵌套循环抽样 | **29/29 PASS**（0 fail / 0 skip；抽样含 f061 图算法、f177 图遍历、f178 数值精度等） |
+| `zig build` / `zig build test` | rc=0 / rc=0 |

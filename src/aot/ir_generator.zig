@@ -5895,17 +5895,21 @@ pub const IRGenerator = struct {
                 try self.symbol_table.defineVariable(var_name, .dynamic, self.current_location);
             },
             .array_access => {
-                const array_reg = try self.generateExpression(target_node.data.array_access.target);
-                if (target_node.data.array_access.index) |idx| {
-                    const key_reg = try self.generateExpression(idx);
-                    _ = try self.emit(.{ .array_set = .{
-                        .array = array_reg,
-                        .key = key_reg,
-                        .value = result_reg,
-                    } }, null);
+                if (try self.tryEmitGlobalsElementWrite(target_node, result_reg)) {
+                    // ★014-A：$GLOBALS['k'] += ... 已写回全局表
                 } else {
-                    // $arr[] += value - not supported, would need to read last element
-                    return error.UnsupportedCompoundOperator;
+                    const array_reg = try self.generateExpression(target_node.data.array_access.target);
+                    if (target_node.data.array_access.index) |idx| {
+                        const key_reg = try self.generateExpression(idx);
+                        _ = try self.emit(.{ .array_set = .{
+                            .array = array_reg,
+                            .key = key_reg,
+                            .value = result_reg,
+                        } }, null);
+                    } else {
+                        // $arr[] += value - not supported, would need to read last element
+                        return error.UnsupportedCompoundOperator;
+                    }
                 }
             },
             .property_access => {
@@ -6335,17 +6339,21 @@ pub const IRGenerator = struct {
                         try self.symbol_table.defineVariable(var_name, .dynamic, self.current_location);
                     },
                     .array_access => {
-                        const array_reg = try self.generateExpression(target_node.data.array_access.target);
-                        if (target_node.data.array_access.index) |idx| {
-                            const key_reg = try self.generateExpression(idx);
-                            _ = try self.emit(.{ .array_set = .{
-                                .array = array_reg,
-                                .key = key_reg,
-                                .value = result_reg,
-                            } }, null);
+                        if (try self.tryEmitGlobalsElementWrite(target_node, result_reg)) {
+                            // ★014-A：$GLOBALS['k'] += ... 已写回全局表
                         } else {
-                            // $arr[] += value - not supported
-                            return error.UnsupportedCompoundOperator;
+                            const array_reg = try self.generateExpression(target_node.data.array_access.target);
+                            if (target_node.data.array_access.index) |idx| {
+                                const key_reg = try self.generateExpression(idx);
+                                _ = try self.emit(.{ .array_set = .{
+                                    .array = array_reg,
+                                    .key = key_reg,
+                                    .value = result_reg,
+                                } }, null);
+                            } else {
+                                // $arr[] += value - not supported
+                                return error.UnsupportedCompoundOperator;
+                            }
                         }
                     },
                     .property_access => {
@@ -7006,6 +7014,21 @@ pub const IRGenerator = struct {
         return self.emitWithResult(.{ .phi = .{ .incoming = incoming } }, .php_value);
     }
 
+    /// ★AOT-CODEGEN-014-A：`$GLOBALS['k']` 系写回统一走 global_set_dynamic。
+    ///   背景：$GLOBALS 数组是 global_vars 的派生快照（读时重建），直接 array_set 会
+    ///   写进快照副本并丢失；global_set_dynamic 会按需补 `$` 前缀写回全局表（含 ++/+=）。
+    ///   返回 true 表示已发出写入（调用方不得再发 array_set）。
+    fn tryEmitGlobalsElementWrite(self: *Self, target_node: *const Node, value_reg: Register) !bool {
+        if (target_node.tag != .array_access) return false;
+        const idx = target_node.data.array_access.index orelse return false;
+        const base = self.getNode(target_node.data.array_access.target) orelse return false;
+        if (base.tag != .variable) return false;
+        if (!std.mem.eql(u8, self.getString(base.data.variable.name), "$GLOBALS")) return false;
+        const key_reg = try self.generateExpression(idx);
+        _ = try self.emit(.{ .global_set_dynamic = .{ .name_reg = key_reg, .value = value_reg } }, null);
+        return true;
+    }
+
     /// Generate null coalescing operator (deprecated, use generateNullCoalesceShortCircuit)
     fn generateNullCoalesce(self: *Self, lhs_reg: Register, rhs_reg: Register) !Register {
         // Create blocks for null check
@@ -7152,14 +7175,18 @@ pub const IRGenerator = struct {
                         } }, null);
                     },
                     .array_access => {
-                        const array_reg = try self.generateExpression(en.data.array_access.target);
-                        if (en.data.array_access.index) |idx| {
-                            const key_reg = try self.generateExpression(idx);
-                            _ = try self.emit(.{ .array_set = .{
-                                .array = array_reg,
-                                .key = key_reg,
-                                .value = new_value,
-                            } }, null);
+                        if (try self.tryEmitGlobalsElementWrite(en, new_value)) {
+                            // ★014-A：$GLOBALS['k'] 的 ++/-- 已写回全局表
+                        } else {
+                            const array_reg = try self.generateExpression(en.data.array_access.target);
+                            if (en.data.array_access.index) |idx| {
+                                const key_reg = try self.generateExpression(idx);
+                                _ = try self.emit(.{ .array_set = .{
+                                    .array = array_reg,
+                                    .key = key_reg,
+                                    .value = new_value,
+                                } }, null);
+                            }
                         }
                     },
                     else => {},
@@ -7292,14 +7319,18 @@ pub const IRGenerator = struct {
                     } }, null);
                 },
                 .array_access => {
-                    const array_reg = try self.generateExpression(en.data.array_access.target);
-                    if (en.data.array_access.index) |idx| {
-                        const key_reg = try self.generateExpression(idx);
-                        _ = try self.emit(.{ .array_set = .{
-                            .array = array_reg,
-                            .key = key_reg,
-                            .value = new_value,
-                        } }, null);
+                    if (try self.tryEmitGlobalsElementWrite(en, new_value)) {
+                        // ★014-A：$GLOBALS['k'] 的 ++/-- 已写回全局表
+                    } else {
+                        const array_reg = try self.generateExpression(en.data.array_access.target);
+                        if (en.data.array_access.index) |idx| {
+                            const key_reg = try self.generateExpression(idx);
+                            _ = try self.emit(.{ .array_set = .{
+                                .array = array_reg,
+                                .key = key_reg,
+                                .value = new_value,
+                            } }, null);
+                        }
                     }
                 },
                 else => {},
