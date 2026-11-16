@@ -174,6 +174,10 @@ pub const IRGenerator = struct {
     global_vars: std.StringHashMapUnmanaged(void),
     /// 静态变量集合（在函数中通过 static 声明的变量）
     static_vars: std.StringHashMapUnmanaged(void),
+    /// ★015-续：最近一次赋值为 null（或 unset）的变量集合。
+    ///   仅作「缺失根建链」写回路径的接管判据；漏标/误标只影响走哪条写回路径
+    ///   （RMW 对非 null 值同样正确），不改变语义。
+    maybe_null_vars: std.StringHashMapUnmanaged(void),
     /// 当前函数是否有 this 参数（用于方法）
     current_has_this_param: bool = false,
     /// 引用参数集合（参数名 -> void）
@@ -364,6 +368,7 @@ pub const IRGenerator = struct {
             .constant_cache = .{},
             .global_vars = .{},
             .static_vars = .{},
+            .maybe_null_vars = .{},
             .reference_params = .{},
             .function_ref_params = .{},
             .namespace_aliases = .{},
@@ -411,6 +416,16 @@ pub const IRGenerator = struct {
             if (std.mem.eql(u8, ref_name, name)) return true;
         }
         return false;
+    }
+
+    /// ★015-续：标记「该变量最近一次赋值结果为 null / 已 unset」。
+    fn markMaybeNullVar(self: *Self, name: []const u8) void {
+        self.maybe_null_vars.put(self.allocator, name, {}) catch {};
+    }
+
+    /// ★015-续：清除 null 标记（变量被赋非 null 值 / 已建链为数组）。
+    fn clearMaybeNullVar(self: *Self, name: []const u8) void {
+        _ = self.maybe_null_vars.remove(name);
     }
 
     fn putRefVar(self: *Self, name: []const u8) !void {
@@ -461,6 +476,7 @@ pub const IRGenerator = struct {
         self.constant_cache.deinit(self.allocator);
 
         self.global_vars.deinit(self.allocator);
+        self.maybe_null_vars.deinit(self.allocator);
         self.decl_typedef_map.deinit(self.allocator);
     }
 
@@ -4921,6 +4937,18 @@ pub const IRGenerator = struct {
             .variable => {
                 const var_name = self.getString(target_node.data.variable.name);
 
+                // ★015-续：null 根跟踪——RHS 为 null 字面量 ⇒ 标记；其余 ⇒ 清除。
+                //   仅影响后续「数组元素缺失根」写回走 RMW 还是原路径，不改变语义。
+                if (self.getNode(assign_data.value)) |rhs_node| {
+                    if (rhs_node.tag == .literal_null) {
+                        self.markMaybeNullVar(var_name);
+                    } else {
+                        self.clearMaybeNullVar(var_name);
+                    }
+                } else {
+                    self.clearMaybeNullVar(var_name);
+                }
+
                 // 检查是否是引用变量（foreach引用 / $ref = &$orig）
                 if (self.isRefVar(var_name)) {
                     // 引用变量：使用 ref-aware 写入
@@ -7160,13 +7188,14 @@ pub const IRGenerator = struct {
         if (depth == 0 or root_name.len == 0) return false;
         if (std.mem.eql(u8, root_name, "$GLOBALS") or std.mem.eql(u8, root_name, "$this")) return false;
 
-        // ② 只接管「本函数此前从未定义」的普通变量根：
+        // ② 只接管「本函数此前从未定义」或「最近赋值为 null / 已 unset」的普通变量根：
         //   函数体：参数/已赋值局部都已有 var register；main：已赋值变量已进 global_vars。
         //   注意 symbol_table 的函数体未进入独立 scope（跨函数会泄漏），不能作判据。
-        //   引用/静态/引用参数/已声明全局一律走原路径。
+        //   引用/静态/引用参数一律走原路径（null 根不接管，避免引用链歧义）。
         const is_main = if (self.current_function) |func| std.mem.eql(u8, func.name, "__main__") else false;
-        if (self.global_vars.contains(root_name)) return false;
-        if (!is_main and self.lookupVarRegister(root_name) != null) return false;
+        const marked_null = self.maybe_null_vars.contains(root_name);
+        if (self.global_vars.contains(root_name) and !marked_null) return false;
+        if (!is_main and self.lookupVarRegister(root_name) != null and !marked_null) return false;
         if (self.isRefVar(root_name)) return false;
         if (self.static_vars.contains(root_name)) return false;
         if (self.reference_params.contains(root_name)) return false;
@@ -7236,13 +7265,19 @@ pub const IRGenerator = struct {
             } }, null);
             wb = parent;
         }
-        // 写回全局表：`generateVariable` 对「未定义局部变量」的读路径本就回落 global_get
-        // （既有口径），写路径必须同源，否则循环内读取与写回分属两个存储 ⇒ 累加丢值。
-        // main 侧同步登记 global_vars ⇒ 后续语句回到既有热路径。
-        _ = try self.emit(.{ .global_set = .{ .name = root_name, .value = base } }, null);
-        if (is_main) {
-            try self.global_vars.put(self.allocator, root_name, {});
+        // 写回根变量存储（读写必须同源，否则循环内累加丢值）：
+        //   已定义局部（有 var register，且非 main）⇒ store 回 alloca；
+        //   未定义局部 / main / 已声明全局 ⇒ global_set（读路径未定义局部亦回落 global_get）。
+        if (!is_main and !self.global_vars.contains(root_name) and self.lookupVarRegister(root_name) != null) {
+            const var_reg = try self.getOrCreateVarRegister(root_name, base.type_);
+            _ = try self.emit(.{ .store = .{ .ptr = var_reg, .value = base } }, null);
+        } else {
+            _ = try self.emit(.{ .global_set = .{ .name = root_name, .value = base } }, null);
+            if (is_main) {
+                try self.global_vars.put(self.allocator, root_name, {});
+            }
         }
+        self.clearMaybeNullVar(root_name);
         try self.symbol_table.defineVariable(root_name, .dynamic, self.current_location);
         return true;
     }
@@ -8281,6 +8316,9 @@ pub const IRGenerator = struct {
                     } else if (arg_node.?.tag == .variable) {
                         // unset($var)
                         const var_name = self.getString(arg_node.?.data.variable.name);
+
+                        // ★015-续：unset 后该名字视为「可能为 null 的根」⇒ 后续元素写走建链路径。
+                        self.markMaybeNullVar(var_name);
 
                         // 优先检查是否在var_registers中（局部变量）
                         if (self.getVarRegister(var_name)) |var_reg| {

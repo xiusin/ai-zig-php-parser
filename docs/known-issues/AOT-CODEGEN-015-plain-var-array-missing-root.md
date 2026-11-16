@@ -1,7 +1,7 @@
 # AOT-CODEGEN-015：普通变量数组元素「缺失根」不建链 / 追加段错误
 
 **登记**: 2026-11-16
-**状态**: 已修复（本批）
+**状态**: 已修复（含 2026-11-16 续修：已定义 null 根 / unset 后根）
 **范围**: AOT codegen（`ir_generator.zig`）+ 运行时（`runtime_lib_template.zig`）+ 内建表（`native_linker.zig`）
 
 ---
@@ -71,7 +71,41 @@ pub fn php_array_vivify(v: Value, allocator: Allocator) !Value
 
 ## 五、边界与未修
 
-- **已定义但值为 null 的根**（`$z = null; $z['k']++;`）：编译期已知 `$z` 定义 ⇒ 走原路径，仍丢值（PHP 得 `['k'=>1]`）。要覆盖需在每次元素写前加运行期 null 检查（热路径成本），需单独评审。
-- **`unset($q)` 后再作根**：`unset` 不移除 `global_vars` 登记 ⇒ 仍走原路径。
+- **已定义但值为 null 的根**（`$z = null; $z['k']++;`）：已修复（2026-11-16 续，见 §六）。
+- **`unset($q)` 后再作根**：已修复（2026-11-16 续，见 §六）。
 - **标量根**（`$x = 5; $x['k']++`）：维持既有「静默跳过」口径，未对齐 PHP 的警告/自动转换。
 - **作用域取舍**：函数内缺失根的写回落全局表（与既有读回落 `global_get` 同源）⇒ 该名字在运行期作为全局可见；PHP 语义为局部变量。这是与既有读路径一致的折中，跨函数同名冲突为已知边角。
+
+## 六、续修：已定义 null 根 / unset 后根（2026-11-16）
+
+### 6.1 机制
+
+新增 **null 根跟踪**（编译期生成序，best-effort）：
+
+| 事件 | 动作 |
+|---|---|
+| `$v = null;`（简单赋值 RHS 为 `.literal_null`） | `markMaybeNullVar($v)` |
+| `$v = <其它表达式>;` | `clearMaybeNullVar($v)` |
+| `unset($v);` | `markMaybeNullVar($v)` |
+| 缺失根建链写回成功后 | `clearMaybeNullVar($v)`（已是数组） |
+
+- 标记集合 `maybe_null_vars` 仅作**写回路径选择**：漏标/误标只影响走 RMW 还是原 `array_set`（RMW 对非 null/数组值同样正确），不改变语义。
+- 接管条件扩展：已定义变量（`global_vars` / `var register`）**带 null 标记时也进入 015 建链路径**；未标记者仍走原热路径（零成本）。
+- 写回存储按根的实际定义形态分流（读写同源）：
+  - 已定义局部（非 main、非已声明全局、有 var register）⇒ `store` 回 alloca；
+  - 未定义局部 / main / 已声明全局 ⇒ `global_set`。
+
+### 6.2 验证（2026-11-16）
+
+| 项 | 结果 |
+|---|---|
+| null 根专项探针（10 项：`++`/`+=`/`.=`/深层/追加/简单赋值/函数内/`unset`/null 后再赋数组/百轮循环） | **10/10**，AOT 与 PHP 8.5.8 全等 |
+| G21-e 新增（6 项） | 6/6 PASS |
+| G21 全量 | **30/30**（a 7 + b 4 + c 7 + d 6 + e 6），rc=0 |
+| `zig build` / `zig build test` | rc=0 / rc=0 |
+
+### 6.3 剩余边界
+
+- 标量根（int/string/false）仍维持静默跳过口径。
+- 跟踪为 best-effort：`@null`、括号包裹的 null、经动态路径置 null 的变量可能漏标 ⇒ 退回原路径（行为回到本单修复前的该形态，不产生新错误）。
+

@@ -197,4 +197,41 @@ go('coro_undef_root');
 go_wait_all();
 t("d.coro", $GLOBALS['d_coro_ok'] === true);
 
+// ---- e) 已定义 null 根 / unset 后的数组元素写（★AOT-CODEGEN-015 续）----
+$e1 = null;
+$e1['k']++;
+$e1['k'] += 4;
+$e1['s'] .= "ab";
+t("e.null_inc_add_dot", $e1['k'] === 5 && $e1['s'] === "ab");
+
+$e2 = null;
+$e2['a']['b']++;
+$e2['a']['list'][] = 7;
+t("e.null_deep_append", $e2['a']['b'] === 1 && $e2['a']['list'][0] === 7);
+
+$e3 = null;
+$e3['k'] = 9;
+t("e.null_set", $e3['k'] === 9);
+
+$e4 = null;
+for ($i = 0; $i < 100; $i++) {
+    $e4['k']++;
+}
+t("e.null_loop", $e4['k'] === 100);
+
+$e5 = ['k' => 1];
+unset($e5);
+$e5['k'] += 3;
+t("e.unset_root", isset($e5) && $e5['k'] === 3);
+
+function fn_null_unset() {
+    $x = null;
+    $x['k']++;
+    unset($x);
+    $x['k'] += 2;
+    return $x;
+}
+$re = fn_null_unset();
+t("e.fn_null_unset", $re['k'] === 2);
+
 echo "G21 DONE\n";
