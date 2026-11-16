@@ -160,4 +160,41 @@ go('coro_globals_nested');
 go_wait_all();
 t("c.coro_nested", $GLOBALS['c_coro']['n'] === 8 && count($c_coro['list']) === 4);
 
+// ---- d) 普通变量数组元素缺失根建链（★AOT-CODEGEN-015）----
+$d1['k']++;
+$d1['k'] += 4;
+$d1['s'] .= "ab";
+t("d.main_inc_add_dot", $d1['k'] === 5 && $d1['s'] === "ab");
+
+$d2['a']['b']++;
+$d2['a']['list'][] = 7;
+t("d.deep_inc_append", $d2['a']['b'] === 1 && $d2['a']['list'][0] === 7);
+
+$d3[] = 3;
+t("d.append_root", $d3[0] === 3);
+
+$d4['k'] = 9;
+t("d.simple_set", $d4['k'] === 9);
+
+function fn_undef_root() {
+    for ($i = 0; $i < 50; $i++) {
+        $m['k'] += 2;
+    }
+    $m['a']['b'][] = 1;
+    return $m;
+}
+$rm = fn_undef_root();
+t("d.fn_loop", $rm['k'] === 100 && $rm['a']['b'][0] === 1);
+
+function coro_undef_root() {
+    for ($i = 0; $i < 20; $i++) {
+        $n['k']++;
+        $rows['a'][] = $i;
+    }
+    $GLOBALS['d_coro_ok'] = ($n['k'] === 20 && count($rows['a']) === 20);
+}
+go('coro_undef_root');
+go_wait_all();
+t("d.coro", $GLOBALS['d_coro_ok'] === true);
+
 echo "G21 DONE\n";

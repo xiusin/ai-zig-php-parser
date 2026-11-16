@@ -11,7 +11,7 @@
 - `$GLOBALS` 根链写入统一为**全局表 RMW 写回**：`$GLOBALS[k0][k1]… = v`、`…[] = v`、`…++/--/+=/.=` 全部经 `global_get_dynamic` → 缺失根 `array_new` 建链 → 逐层 `array_ensure` → 写叶 → 自内向外回写 → `global_set_dynamic` 落表。
 - 修复两类静默数据丢失：**追加 `$GLOBALS['a'][] = v` 丢失**（`array_push` COW 克隆到临时寄存器且无正确写回）、**缺失根不建链**（`$GLOBALS['u']['k']++` 后 `$u` 仍未定义）。
 - 单键非追加（`$GLOBALS['x'] = v` / `++` / `+=`）保持原 `global_set_dynamic` 热路径，零额外指令。
-- 验证：G21 扩至 **19/19 PASS**（新增 c 组 7 项，覆盖 main / 函数 / 协程）；三维链对拍 5/5 与 PHP 8.5.8 一致；`zig build` / `zig build test` rc=0。
+- 验证：G21 扩至 **18/18 PASS**（新增 c 组 7 项，覆盖 main / 函数 / 协程；a 7 + b 4 + c 7）；三维链对拍 5/5 与 PHP 8.5.8 一致；`zig build` / `zig build test` rc=0。
 - 遗留：普通变量 `$q['k']++`（`$q` 未定义）的自动建链仍未修（通用 lvalue 路径，待评估热路径影响）。
 
 ## 2. 影响范围
@@ -118,7 +118,7 @@ sequenceDiagram
   - 键表达式在「读操作数」与「写回」两处各求值一次（与既有 `++/+=` 写回口径一致）；含副作用键为低频边角。
 - **复测路径（体验流程）**：
   1. `zig build`；
-  2. 编译运行 `co_accept21_codegen_regressions.php` ⇒ 19 项全 `ok` + `G21 DONE`；
+  2. 编译运行 `co_accept21_codegen_regressions.php` ⇒ 18 项全 `ok` + `G21 DONE`；
   3. 手写对拍：`$a=['b'=>1]; $GLOBALS['a'][]=10;`、`$GLOBALS['u']['k']++;`、三维缺失链 set/`++`/追加 ⇒ 与 `php` 输出一致。
 
 ## 7. 遗留问题 / 潜在问题

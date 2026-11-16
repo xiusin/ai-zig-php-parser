@@ -181,7 +181,7 @@ var_dump(f());
 
 ### 6.4 验证与边界
 
-- 新探针组 G21-c（7 项）：`main_append` / `nested_rmw` / `deep_set_add_dot` / `autoviv_inc` / `append_undef` / `fn_deep` / `coro_nested` 全 PASS（G21 合计 **19/19**）。
+- 新探针组 G21-c（7 项）：`main_append` / `nested_rmw` / `deep_set_add_dot` / `autoviv_inc` / `append_undef` / `fn_deep` / `coro_nested` 全 PASS（G21 合计 **18/18**：a 7 + b 4 + c 7）。
 - 三维链对拍（缺失根 / 中间层缺失 / 已有根）5/5 与 PHP 一致。
 - 边界：缺失根的告警序列仍为 AOT 既有口径（`Undefined array key X` + `Trying to access array offset on null`，PHP 为 `Undefined global variable $X`）——值语义一致，措辞差异登记为已知豁免。
 - **未修**：普通变量 `$q['k']++`（`$q` 未定义）仍不建链（通用 lvalue 路径，需评估对 `$arr[$k]++` 热路径的影响后再动，避免无回归覆盖下的风险扩散）。

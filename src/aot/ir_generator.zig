@@ -5007,6 +5007,10 @@ pub const IRGenerator = struct {
                 if (try self.tryEmitGlobalsElementWrite(target_node, value_reg)) {
                     return value_reg;
                 }
+                // ★AOT-CODEGEN-015：普通变量根缺失时的数组建链写回（仅编译期从未定义根）。
+                if (try self.tryEmitUndefinedArrayRootWrite(target_node, value_reg)) {
+                    return value_reg;
+                }
                 // 递归收集所有嵌套的键
                 var keys: std.ArrayList(Register) = .empty;
                 defer keys.deinit(self.allocator);
@@ -5891,6 +5895,8 @@ pub const IRGenerator = struct {
             .array_access => {
                 if (try self.tryEmitGlobalsElementWrite(target_node, result_reg)) {
                     // ★014-A：$GLOBALS['k'] += ... 已写回全局表
+                } else if (try self.tryEmitUndefinedArrayRootWrite(target_node, result_reg)) {
+                    // ★015：普通变量缺失根已建链并写回
                 } else {
                     const array_reg = try self.generateExpression(target_node.data.array_access.target);
                     if (target_node.data.array_access.index) |idx| {
@@ -6335,6 +6341,8 @@ pub const IRGenerator = struct {
                     .array_access => {
                         if (try self.tryEmitGlobalsElementWrite(target_node, result_reg)) {
                             // ★014-A：$GLOBALS['k'] += ... 已写回全局表
+                        } else if (try self.tryEmitUndefinedArrayRootWrite(target_node, result_reg)) {
+                            // ★015：普通变量缺失根已建链并写回
                         } else {
                             const array_reg = try self.generateExpression(target_node.data.array_access.target);
                             if (target_node.data.array_access.index) |idx| {
@@ -7117,6 +7125,128 @@ pub const IRGenerator = struct {
         return true;
     }
 
+    /// ★AOT-CODEGEN-015：普通变量数组元素写入的「缺失根建链」。
+    ///   只接管**编译期从未定义**的普通变量根（symbol_table 无定义、非引用/静态/引用参数、
+    ///   非 `$GLOBALS`/`$this`）⇒ 已定义数组的热路径仍走原 array_set（零额外指令）。
+    ///   形态：`$q[k]… = v` / `$q[k]…[] = v` / `$q[k]…++/--/+=…`。
+    ///   序列：读根（保持既有告警口径）→ `php_array_vivify`（null⇒[]，数组直通不分配）→
+    ///   逐层 `array_ensure` → 写叶 → 自内向外回写 → 写回根变量（alloca store / global_set）。
+    ///   返回 true 表示已发出写入（调用方不得再走通用 array_set）。
+    fn tryEmitUndefinedArrayRootWrite(self: *Self, target_node: *const Node, value_reg: Register) !bool {
+        if (target_node.tag != .array_access) return false;
+
+        // ① 结构校验 + 定位根变量下标（不评估键表达式）。
+        var depth: usize = 0;
+        var has_push = false;
+        var root_idx: Node.Index = 0;
+        var root_name: []const u8 = "";
+        {
+            var probe = target_node;
+            while (true) {
+                if (probe.tag != .array_access) return false;
+                depth += 1;
+                if (probe.data.array_access.index == null) has_push = true;
+                const t_idx = probe.data.array_access.target;
+                const t = self.getNode(t_idx) orelse return false;
+                if (t.tag == .variable) {
+                    root_idx = t_idx;
+                    root_name = self.getString(t.data.variable.name);
+                    break;
+                }
+                if (t.tag != .array_access) return false;
+                probe = t;
+            }
+        }
+        if (depth == 0 or root_name.len == 0) return false;
+        if (std.mem.eql(u8, root_name, "$GLOBALS") or std.mem.eql(u8, root_name, "$this")) return false;
+
+        // ② 只接管「本函数此前从未定义」的普通变量根：
+        //   函数体：参数/已赋值局部都已有 var register；main：已赋值变量已进 global_vars。
+        //   注意 symbol_table 的函数体未进入独立 scope（跨函数会泄漏），不能作判据。
+        //   引用/静态/引用参数/已声明全局一律走原路径。
+        const is_main = if (self.current_function) |func| std.mem.eql(u8, func.name, "__main__") else false;
+        if (self.global_vars.contains(root_name)) return false;
+        if (!is_main and self.lookupVarRegister(root_name) != null) return false;
+        if (self.isRefVar(root_name)) return false;
+        if (self.static_vars.contains(root_name)) return false;
+        if (self.reference_params.contains(root_name)) return false;
+
+        // ③ 键收集（根→叶；外层→内层评估、插入头部，与既有口径一致）。
+        var keys: std.ArrayList(Register) = .empty;
+        defer keys.deinit(self.allocator);
+        {
+            var probe = target_node;
+            while (probe.tag == .array_access) {
+                if (probe.data.array_access.index) |idx| {
+                    const key_reg = try self.generateExpression(idx);
+                    try keys.insert(self.allocator, 0, key_reg);
+                }
+                const t = self.getNode(probe.data.array_access.target) orelse break;
+                if (t.tag != .array_access) break;
+                probe = t;
+            }
+        }
+
+        // ④ 读根 → 缺失建链（null ⇒ []；已数组直通，不分配）。
+        const root_val = try self.generateExpression(root_idx);
+        const viv_args = try self.allocator.alloc(Register, 1);
+        viv_args[0] = root_val;
+        const base = try self.emitWithResult(.{ .call = .{
+            .func_name = "php_array_vivify",
+            .args = viv_args,
+            .return_type = .php_value,
+        } }, .php_value);
+
+        // ⑤ 逐层 ensure（追加到叶层；赋值到叶的父层）后写叶。
+        var intermediates: std.ArrayListUnmanaged(Register) = .empty;
+        defer intermediates.deinit(self.allocator);
+        var cur = base;
+        var level: usize = 0; // 已 ensure 的层数（cur 在链中的深度）
+        if (has_push) {
+            var i: usize = 0;
+            while (i < keys.items.len) : (i += 1) {
+                cur = try self.emitWithResult(.{ .array_ensure = .{ .array = cur, .key = keys.items[i] } }, .php_value);
+                try intermediates.append(self.allocator, cur);
+                level += 1;
+            }
+            _ = try self.emit(.{ .array_push = .{ .array = cur, .value = value_reg } }, null);
+        } else {
+            var i: usize = 0;
+            while (i + 1 < keys.items.len) : (i += 1) {
+                cur = try self.emitWithResult(.{ .array_ensure = .{ .array = cur, .key = keys.items[i] } }, .php_value);
+                try intermediates.append(self.allocator, cur);
+                level += 1;
+            }
+            _ = try self.emit(.{ .array_set = .{
+                .array = cur,
+                .key = keys.items[keys.items.len - 1],
+                .value = value_reg,
+            } }, null);
+        }
+
+        // ⑥ 自内向外回写（子数组可能因 COW 被克隆），最后写回根变量存储。
+        var wb = cur;
+        var lvl = level;
+        while (lvl >= 1) : (lvl -= 1) {
+            const parent = if (lvl == 1) base else intermediates.items[lvl - 2];
+            _ = try self.emit(.{ .array_set = .{
+                .array = parent,
+                .key = keys.items[lvl - 1],
+                .value = wb,
+            } }, null);
+            wb = parent;
+        }
+        // 写回全局表：`generateVariable` 对「未定义局部变量」的读路径本就回落 global_get
+        // （既有口径），写路径必须同源，否则循环内读取与写回分属两个存储 ⇒ 累加丢值。
+        // main 侧同步登记 global_vars ⇒ 后续语句回到既有热路径。
+        _ = try self.emit(.{ .global_set = .{ .name = root_name, .value = base } }, null);
+        if (is_main) {
+            try self.global_vars.put(self.allocator, root_name, {});
+        }
+        try self.symbol_table.defineVariable(root_name, .dynamic, self.current_location);
+        return true;
+    }
+
     /// Generate null coalescing operator (deprecated, use generateNullCoalesceShortCircuit)
     fn generateNullCoalesce(self: *Self, lhs_reg: Register, rhs_reg: Register) !Register {
         // Create blocks for null check
@@ -7265,6 +7395,8 @@ pub const IRGenerator = struct {
                     .array_access => {
                         if (try self.tryEmitGlobalsElementWrite(en, new_value)) {
                             // ★014-A：$GLOBALS['k'] 的 ++/-- 已写回全局表
+                        } else if (try self.tryEmitUndefinedArrayRootWrite(en, new_value)) {
+                            // ★015：普通变量缺失根已建链并写回
                         } else {
                             const array_reg = try self.generateExpression(en.data.array_access.target);
                             if (en.data.array_access.index) |idx| {
@@ -7409,6 +7541,8 @@ pub const IRGenerator = struct {
                 .array_access => {
                     if (try self.tryEmitGlobalsElementWrite(en, new_value)) {
                         // ★014-A：$GLOBALS['k'] 的 ++/-- 已写回全局表
+                    } else if (try self.tryEmitUndefinedArrayRootWrite(en, new_value)) {
+                        // ★015：普通变量缺失根已建链并写回
                     } else {
                         const array_reg = try self.generateExpression(en.data.array_access.target);
                         if (en.data.array_access.index) |idx| {

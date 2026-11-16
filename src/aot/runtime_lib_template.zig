@@ -24382,6 +24382,24 @@ fn countRecursive(arr: *PHPArray) usize {
     return total;
 }
 
+/// ★AOT-CODEGEN-015：普通变量数组元素写入的「缺失根建链」。
+///   null ⇒ 新建空数组（PHP 数组元素写入/自增的 auto-vivify）；
+///   已是数组 ⇒ 原样 retain 返回（不分配，热路径仅一次函数调用）；
+///   非 null 非数组（int/string 等）⇒ 原样返回，由后续 array_set/push 静默跳过，
+///   不扩大「标量自动转数组」的行为面。
+pub fn php_array_vivify(v: Value, allocator: Allocator) !Value {
+    if (v.isArray()) {
+        _ = v.retain();
+        return v;
+    }
+    if (v.isNull()) {
+        const arr = try PHPArray.init(allocator);
+        return Value.initArray(arr);
+    }
+    _ = v.retain();
+    return v;
+}
+
 /// array_push - 追加元素到数组
 pub fn php_array_push(arr: Value, values: []const Value, allocator: Allocator) !Value {
     if (!arr.isArray()) {

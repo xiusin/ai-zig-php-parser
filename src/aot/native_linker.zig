@@ -4984,6 +4984,8 @@ pub const NativeLinker = struct {
         .{ "php_global_make_ref", bi(.{ .runtime_name = "php_global_make_ref", .needs_allocator = true }) },
         // ★R-339：多维下钻中间层数组化（null ⇒ 静默 []，非标量 ⇒ 警告断链）
         .{ "php_array_ref_vivify_middle", bi(.{ .runtime_name = "php_array_ref_vivify_middle", .needs_allocator = true }) },
+        // ★AOT-CODEGEN-015：普通变量数组元素写入的缺失根建链（null ⇒ 新数组，数组直通）
+        .{ "php_array_vivify", bi(.{ .runtime_name = "php_array_vivify", .needs_allocator = true, .may_raise = false }) },
         .{ "php_object_get_ref", bi(.{ .runtime_name = "php_object_get_ref", .needs_allocator = true }) },
         // ★批次十二（F-13b）：preg by-ref 数组下标的 copy-in 静默读（coalesce 语义，
         //   不存在 ⇒ null 不告警——PHP by-ref auto-vivify 不对未定义元素告警）。
