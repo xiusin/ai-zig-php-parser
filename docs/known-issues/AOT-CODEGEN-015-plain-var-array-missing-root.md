@@ -73,7 +73,7 @@ pub fn php_array_vivify(v: Value, allocator: Allocator) !Value
 
 - **已定义但值为 null 的根**（`$z = null; $z['k']++;`）：已修复（2026-11-16 续，见 §六）。
 - **`unset($q)` 后再作根**：已修复（2026-11-16 续，见 §六）。
-- **标量根**（`$x = 5; $x['k']++`）：维持既有「静默跳过」口径，未对齐 PHP 的警告/自动转换。
+- **标量根**（`$x = 5; $x['k']++`）：已对齐 PHP 8.5.8 错误语义（2026-11-16 续2，见 §七）。
 - **作用域取舍**：函数内缺失根的写回落全局表（与既有读回落 `global_get` 同源）⇒ 该名字在运行期作为全局可见；PHP 语义为局部变量。这是与既有读路径一致的折中，跨函数同名冲突为已知边角。
 
 ## 六、续修：已定义 null 根 / unset 后根（2026-11-16）
@@ -106,6 +106,48 @@ pub fn php_array_vivify(v: Value, allocator: Allocator) !Value
 
 ### 6.3 剩余边界
 
-- 标量根（int/string/false）仍维持静默跳过口径。
 - 跟踪为 best-effort：`@null`、括号包裹的 null、经动态路径置 null 的变量可能漏标 ⇒ 退回原路径（行为回到本单修复前的该形态，不产生新错误）。
+
+---
+
+## 七、续2：标量根数组写的 PHP 8.5.8 错误语义（2026-11-16）
+
+### 7.1 对拍真值（PHP 8.5.8，`set_error_handler` + `catch Throwable` 采集）
+
+| 形态 | PHP 真值 | 修复前 AOT |
+|---|---|---|
+| `$x=5; $x['k']=1 / ++ / +=` | 抛 `Error: Cannot use a scalar value as an array` | 静默（值不变），部分带 `Trying to access array offset on int` |
+| `$x=1.5 / true` 同上 | 同上 Error | 静默 |
+| `$x=5; $x[]=1` | 同上 Error | **SIGSEGV（rc=139）** |
+| `$x=false; $x['k']=1 / ++` | `Deprecated` + 转数组（`['k'=>1]`） | 静默保持 false |
+| `$s="abc"; $s[0]="X"` | 写首字节（`'Xbc'`） | ✓ 已对齐 |
+| `$s="abc"; $s[5]="x"` | 空格填充（`'abc  x'`） | ✓ 已对齐 |
+| `$s="abc"; $s['k']=1` | 抛 `TypeError: Cannot access offset of type string on string` | **静默把 'k' 归 0 → `'1bc'`（错值）** |
+| `$s="abc"; $s[]="x"` | 抛 `Error: [] operator not supported for strings` | 未测（同属 asArray UB 面） |
+| `$s="abc"; $s[0]++` | 抛 `Error: Cannot increment/decrement string offsets` | `'abc'`（无错、无改值）**未对齐（边界）** |
+| `$o=new stdClass(); $o['k']=1` | 抛 `Error: Cannot use object of type stdClass as array` | 抛 `Error: Call to undefined method stdClass::offsetSet()`（类相同、消息不同，**边界**） |
+
+### 7.2 修复
+
+| 文件 | 变更 |
+|---|---|
+| `runtime_lib_template.zig` | `php_array_vivify`：false ⇒ Deprecated + 新建数组；新增 `php_array_write_type_guard`（null 静默 / false Deprecated / 其余抛 Error）；新增 `php_array_push_type_guard`（string ⇒ `[] operator not supported for strings`，null 静默，false Deprecated，其余抛 Error）；`php_string_offset_set`：非数字字符串键 ⇒ `TypeError: Cannot access offset of type string on string` |
+| `native_linker.zig` | `array_set` 的「非对象/非字符串/非数组」分支 ⇒ 调 `php_array_write_type_guard` + `hasException` 路由（可捕获）；`array_push` 非对象分支拆出 `else if (!isArray())` ⇒ `php_array_push_type_guard` + 路由，消除 `asArray()` UB 崩溃 |
+| `ir_generator.zig` | null 根跟踪扩展为 **null/false 字面量**（`$v = false` 也允许 015 接管建链） |
+
+### 7.3 验证
+
+| 项 | 结果 |
+|---|---|
+| 标量根专项探针（int/float/true set、int append、false set/inc、str 数字偏移 set/越界、str 非数字键、object） | 核心值语义与错误类型 **全对齐**（见 7.1；str++/object 消息两项登记边界） |
+| G21-f 新增（7 项：Error/TypeError 消息精确匹配、false 转数组、正常数组对照） | 7/7 PASS |
+| G21 全量 | **37/37**（a7+b4+c7+d6+e6+f7），rc=0 |
+| `zig build` / `zig build test` | rc=0 / rc=0 |
+
+### 7.4 剩余边界
+
+- `$s[0]++`（字符串数字偏移自增）：PHP 抛 `Error: Cannot increment/decrement string offsets`，AOT 目前无错且不改值（安全但缺异常）。需在增量写回点补字符串根类型卫兵（成本/收益低，待排期）。
+- object 作数组写：可捕获类一致（`Error`），消息为 `Call to undefined method X::offsetSet()` 而非 `Cannot use object of type X as array`。
+- `int_inc` 会在抛 Error 前额外打印一条 `Trying to access array offset on int` 警告（PHP 无）；`false_inc` 的 `Undefined array key "k"` 与 AOT `Trying to access array offset on false` 措辞不同——均为既有读路径告警口径，值/异常语义不受影响。
+
 

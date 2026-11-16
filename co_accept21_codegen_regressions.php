@@ -234,4 +234,45 @@ function fn_null_unset() {
 $re = fn_null_unset();
 t("e.fn_null_unset", $re['k'] === 2);
 
+// ---- f) 标量根数组写：PHP 8.5.8 错误语义（★AOT-CODEGEN-015 续2）----
+function catch_msg($fn) {
+    try {
+        $fn();
+        return "NO_THROW";
+    } catch (Throwable $e) {
+        return get_class($e) . ":" . $e->getMessage();
+    }
+}
+t("f.int_set", catch_msg(function () {
+    $x = 5;
+    $x['k'] = 1;
+}) === "Error:Cannot use a scalar value as an array");
+t("f.float_set", catch_msg(function () {
+    $x = 1.5;
+    $x['k'] = 1;
+}) === "Error:Cannot use a scalar value as an array");
+t("f.true_set", catch_msg(function () {
+    $x = true;
+    $x['k'] = 1;
+}) === "Error:Cannot use a scalar value as an array");
+t("f.int_append", catch_msg(function () {
+    $x = 5;
+    $x[] = 1;
+}) === "Error:Cannot use a scalar value as an array");
+t("f.str_key", catch_msg(function () {
+    $s = "abc";
+    $s['k'] = 1;
+}) === "TypeError:Cannot access offset of type string on string");
+
+$fb = false;
+$fb['k'] = 1;
+t("f.false_convert", is_array($fb) && $fb['k'] === 1);
+
+function f_array_ok() {
+    $a = ['n' => 1];
+    $a['n']++;
+    return $a['n'];
+}
+t("f.array_ok", f_array_ok() === 2);
+
 echo "G21 DONE\n";

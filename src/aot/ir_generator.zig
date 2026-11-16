@@ -4937,10 +4937,12 @@ pub const IRGenerator = struct {
             .variable => {
                 const var_name = self.getString(target_node.data.variable.name);
 
-                // ★015-续：null 根跟踪——RHS 为 null 字面量 ⇒ 标记；其余 ⇒ 清除。
+                // ★015-续：null/false 根跟踪——RHS 为 null 或 false 字面量 ⇒ 标记；其余 ⇒ 清除。
                 //   仅影响后续「数组元素缺失根」写回走 RMW 还是原路径，不改变语义。
                 if (self.getNode(assign_data.value)) |rhs_node| {
-                    if (rhs_node.tag == .literal_null) {
+                    const rhs_null_or_false = rhs_node.tag == .literal_null or
+                        (rhs_node.tag == .literal_bool and rhs_node.main_token.tag == .k_false);
+                    if (rhs_null_or_false) {
                         self.markMaybeNullVar(var_name);
                     } else {
                         self.clearMaybeNullVar(var_name);

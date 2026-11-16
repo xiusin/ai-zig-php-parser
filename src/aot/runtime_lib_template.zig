@@ -22216,6 +22216,24 @@ pub fn php_string_offset_set(str_val: *Value, index_val: Value, char_val: Value,
     }
     const new_char: u8 = val_str.data[0];
 
+    // ★015-续：PHP 8.5.8 真值——字符串偏移的**非数字字符串键** ⇒ 可捕获 TypeError。
+    //   旧行为：toInt() 把 'k' 归 0 静默改写首字节（值语义错误）。
+    if (index_val.isString()) {
+        const ks = index_val.asString().data;
+        var numeric = ks.len > 0;
+        for (ks, 0..) |ch, ci| {
+            if (ci == 0 and (ch == '-' or ch == '+')) continue;
+            if (ch < '0' or ch > '9') {
+                numeric = false;
+                break;
+            }
+        }
+        if (!numeric) {
+            try throwThrowableDiscard("TypeError", "Cannot access offset of type string on string", allocator);
+            return;
+        }
+    }
+
     const raw_idx = index_val.toInt();
     var idx = raw_idx;
     if (idx < 0) idx += @intCast(php_str.length);
@@ -24396,8 +24414,43 @@ pub fn php_array_vivify(v: Value, allocator: Allocator) !Value {
         const arr = try PHPArray.init(allocator);
         return Value.initArray(arr);
     }
+    if (v.isBool() and !v.asBool()) {
+        // ★015-续：PHP 8.5.8 真值——false 自动转数组（Deprecated 但仍在转换）。
+        emitDeprecated("Automatic conversion of false to array is deprecated");
+        const arr = try PHPArray.init(allocator);
+        return Value.initArray(arr);
+    }
     _ = v.retain();
     return v;
+}
+
+/// ★015-续：标量根数组写类型卫兵（array.set 的「非对象/非字符串/非数组」分支）。
+///   PHP 8.5.8 真值：int/float/true ⇒ 可捕获 Error("Cannot use a scalar value as an array")；
+///   false ⇒ Deprecated（变量根建链由 php_array_vivify 接管，这里仅兜底告警）；
+///   null ⇒ 静默（变量根建链由 015 接管，非变量根保持既有口径）。
+pub fn php_array_write_type_guard(v: Value, allocator: Allocator) !void {
+    if (v.isNull()) return;
+    if (v.isBool() and !v.asBool()) {
+        emitDeprecated("Automatic conversion of false to array is deprecated");
+        return;
+    }
+    try throwThrowableDiscard("Error", "Cannot use a scalar value as an array", allocator);
+}
+
+/// ★015-续：array.push 非数组分支的类型卫兵（防 asArray() UB 崩溃）。
+///   string ⇒ Error("[] operator not supported for strings")；int/float/true ⇒ Error；
+///   false ⇒ Deprecated；null ⇒ 静默（建链由 015 接管）。
+pub fn php_array_push_type_guard(v: Value, allocator: Allocator) !void {
+    if (v.isString()) {
+        try throwThrowableDiscard("Error", "[] operator not supported for strings", allocator);
+        return;
+    }
+    if (v.isNull()) return;
+    if (v.isBool() and !v.asBool()) {
+        emitDeprecated("Automatic conversion of false to array is deprecated");
+        return;
+    }
+    try throwThrowableDiscard("Error", "Cannot use a scalar value as an array", allocator);
 }
 
 /// array_push - 追加元素到数组

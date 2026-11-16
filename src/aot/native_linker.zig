@@ -27943,7 +27943,19 @@ pub const NativeLinker = struct {
                 try self.writeRegRef(writer, op.value.id);
                 try writer.writeAll(");\n");
                 try writer.writeAll("        } else {\n");
-                try writer.writeAll("            // null 或其他类型：跳过（PHP 会警告但不崩溃）\n");
+                // ★015-续：标量根写对齐 PHP 8.5.8——int/float/true ⇒ 可捕获 Error；
+                //   false ⇒ Deprecated 兜底（变量根建链由 015 接管）；null 静默（建链由 015 接管）。
+                try writer.writeAll("            try runtime.php_array_write_type_guard(__arr_deref, runtime.runtime_allocator);\n");
+                try writer.writeAll("            if (runtime.hasException()) {\n");
+                try writer.writeAll("                @branchHint(.unlikely);\n");
+                try self.generateCleanupCode(writer);
+                if (self.current_exception_handler) |handler_idx| {
+                    try writer.print("                current_block = {d};\n", .{handler_idx});
+                    try writer.writeAll("                continue;\n");
+                } else {
+                    try writer.writeAll("                return error.RuntimeError;\n");
+                }
+                try writer.writeAll("            }\n");
                 try writer.writeAll("        }\n");
                 try writer.writeAll("    }\n");
             },
@@ -28091,6 +28103,19 @@ pub const NativeLinker = struct {
                     try self.writeRegRef(writer, op.value.id);
                 }
                 try writer.writeAll("});\n");
+                // ★015-续：非对象非数组 ⇒ 类型卫兵（防 asArray() UB 崩溃，并抛 PHP 同款 Error）。
+                try writer.print("    }} else if (!reg_{d}{s}.isArray()) {{\n", .{ op.array.id, arr_deref });
+                try writer.print("        try runtime.php_array_push_type_guard(reg_{d}{s}, runtime.runtime_allocator);\n", .{ op.array.id, arr_deref });
+                try writer.writeAll("        if (runtime.hasException()) {\n");
+                try writer.writeAll("            @branchHint(.unlikely);\n");
+                try self.generateCleanupCode(writer);
+                if (self.current_exception_handler) |handler_idx| {
+                    try writer.print("            current_block = {d};\n", .{handler_idx});
+                    try writer.writeAll("            continue;\n");
+                } else {
+                    try writer.writeAll("            return error.RuntimeError;\n");
+                }
+                try writer.writeAll("        }\n");
                 try writer.writeAll("    } else {\n");
                 if (push_arr_is_alloca) {
                     // AOT-COW-001: 数组 push 前检查 COW（ref_count > 1 时克隆）
