@@ -255,6 +255,9 @@ h 组把 `set_error_handler(closure)` ×2、`try/catch`、`$GLOBALS[...]` 建链
 
 - h 组整体包进 `function h_group() { ... }`，`__main__` 只保留一次调用。
 - 结果：编译 **420s → 158s（-62%）**；G21 **49/49 PASS**，rc=0。
+- **续（2026-11-17）：f/g 组同上函数化**（`f_group()` / `g_group()`，闭包全部移出主作用域）：
+  编译 **158s → 75.9s**，生成码 15.0MB/311K 行 → **11.1MB/231K 行**，
+  `__main__` 311,451 → **207,559 行**；G21 仍 **49/49 PASS**。累计较初始 420s **-82%**。
 - 附带修正：h 组 `$hg = $GLOBALS['h_missing_global'];` 的读取结果改为参与断言（`$hg === null`）。
   原因：`global_get_dynamic` 在优化器中被判无副作用（`optimizer.zig` `hasSideEffects`），
   未使用的局部读取会被 DCE ⇒ 告警丢失（主作用域因写全局保留，函数内未使用局部则被删）。
@@ -262,7 +265,7 @@ h 组把 `set_error_handler(closure)` ×2、`try/catch`、`$GLOBALS[...]` 建链
 ### 9.4 已知边界与后续
 
 - **未使用的全局读告警可能被 DCE**：`global_get` / `global_get_dynamic` 均判无副作用；裸语句仅 `@expr;` 有 release 锚点（F-125-c）。把读告警当副作用会抑制 DCE/LICM，需性能评审后再定。
-- f/g 组的 `catch_msg(function(){...})` 仍在主作用域内联（旧版 main 已 291K 行）；若后续再遇编译耗时，可按同法把 f/g 组函数化。
+- 主作用域 a~e 组仍贡献 `__main__` 约 20.8 万行；若后续再遇编译耗时，可按同法把各组主体函数化（当前 76s 已满足迭代需求，暂不继续）。
 - 探针编写规范建议：**闭包 / try-catch / 大量 `$GLOBALS` 链式写应放入命名函数**，避免 `__main__` 巨型化。
 
 

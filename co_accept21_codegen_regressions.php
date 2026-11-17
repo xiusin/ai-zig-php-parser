@@ -243,71 +243,80 @@ function catch_msg($fn) {
         return get_class($e) . ":" . $e->getMessage();
     }
 }
-t("f.int_set", catch_msg(function () {
-    $x = 5;
-    $x['k'] = 1;
-}) === "Error:Cannot use a scalar value as an array");
-t("f.float_set", catch_msg(function () {
-    $x = 1.5;
-    $x['k'] = 1;
-}) === "Error:Cannot use a scalar value as an array");
-t("f.true_set", catch_msg(function () {
-    $x = true;
-    $x['k'] = 1;
-}) === "Error:Cannot use a scalar value as an array");
-t("f.int_append", catch_msg(function () {
-    $x = 5;
-    $x[] = 1;
-}) === "Error:Cannot use a scalar value as an array");
-t("f.str_key", catch_msg(function () {
-    $s = "abc";
-    $s['k'] = 1;
-}) === "TypeError:Cannot access offset of type string on string");
 
-$fb = false;
-$fb['k'] = 1;
-t("f.false_convert", is_array($fb) && $fb['k'] === 1);
+// ★编译耗时：整组包进函数，避免闭包在 __main__ 内联导致生成码膨胀。
+function f_group() {
+    t("f.int_set", catch_msg(function () {
+        $x = 5;
+        $x['k'] = 1;
+    }) === "Error:Cannot use a scalar value as an array");
+    t("f.float_set", catch_msg(function () {
+        $x = 1.5;
+        $x['k'] = 1;
+    }) === "Error:Cannot use a scalar value as an array");
+    t("f.true_set", catch_msg(function () {
+        $x = true;
+        $x['k'] = 1;
+    }) === "Error:Cannot use a scalar value as an array");
+    t("f.int_append", catch_msg(function () {
+        $x = 5;
+        $x[] = 1;
+    }) === "Error:Cannot use a scalar value as an array");
+    t("f.str_key", catch_msg(function () {
+        $s = "abc";
+        $s['k'] = 1;
+    }) === "TypeError:Cannot access offset of type string on string");
+
+    $fb = false;
+    $fb['k'] = 1;
+    t("f.false_convert", is_array($fb) && $fb['k'] === 1);
+    t("f.array_ok", f_array_ok() === 2);
+}
 
 function f_array_ok() {
     $a = ['n' => 1];
     $a['n']++;
     return $a['n'];
 }
-t("f.array_ok", f_array_ok() === 2);
 
 // ---- g) 字符串数字偏移 ++/--/复合赋值 ⇒ Error（★AOT-CODEGEN-015 续3）----
-t("g.post_inc", catch_msg(function () {
-    $s = "abc";
-    $s[0]++;
-}) === "Error:Cannot increment/decrement string offsets");
-t("g.pre_inc", catch_msg(function () {
-    $s = "abc";
-    ++$s[0];
-}) === "Error:Cannot increment/decrement string offsets");
-t("g.post_dec", catch_msg(function () {
-    $s = "abc";
-    $s[0]--;
-}) === "Error:Cannot increment/decrement string offsets");
-t("g.add_assign", catch_msg(function () {
-    $s = "abc";
-    $s[0] += 1;
-}) === "Error:Cannot use assign-op operators with string offsets");
-t("g.dot_assign", catch_msg(function () {
-    $s = "abc";
-    $s[0] .= "x";
-}) === "Error:Cannot use assign-op operators with string offsets");
+// ★编译耗时：整组包进函数（同 f 组）。
+function g_group() {
+    t("g.post_inc", catch_msg(function () {
+        $s = "abc";
+        $s[0]++;
+    }) === "Error:Cannot increment/decrement string offsets");
+    t("g.pre_inc", catch_msg(function () {
+        $s = "abc";
+        ++$s[0];
+    }) === "Error:Cannot increment/decrement string offsets");
+    t("g.post_dec", catch_msg(function () {
+        $s = "abc";
+        $s[0]--;
+    }) === "Error:Cannot increment/decrement string offsets");
+    t("g.add_assign", catch_msg(function () {
+        $s = "abc";
+        $s[0] += 1;
+    }) === "Error:Cannot use assign-op operators with string offsets");
+    t("g.dot_assign", catch_msg(function () {
+        $s = "abc";
+        $s[0] .= "x";
+    }) === "Error:Cannot use assign-op operators with string offsets");
+    t("g.string_set_ok", g_str_set_ok() === "aYc");
+    t("g.array_inc_ok", g_array_inc_ok() === 2);
+}
+
 function g_str_set_ok() {
     $s = "abc";
     $s[1] = "Y";
     return $s;
 }
-t("g.string_set_ok", g_str_set_ok() === "aYc");
+
 function g_array_inc_ok() {
     $a = ['n' => 1];
     $a['n']++;
     return $a['n'];
 }
-t("g.array_inc_ok", g_array_inc_ok() === 2);
 
 // ---- h) 告警/提醒语义（★告警语义对齐）----
 // ★编译耗时：整组包进函数，避免闭包/try-catch 在 __main__ 内联导致生成码膨胀。
@@ -366,6 +375,8 @@ function h_warn_index_of($needle) {
     return -1;
 }
 
+f_group();
+g_group();
 h_group();
 
 echo "G21 DONE\n";
