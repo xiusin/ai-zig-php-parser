@@ -306,6 +306,11 @@ h 组把 `set_error_handler(closure)` ×2、`try/catch`、`$GLOBALS[...]` 建链
    - `zig build` / `zig build test` rc=0。
    - 720 语料 `$GLOBALS` 0 次、裸变量语句 0 条 ⇒ 零漂移（静态预判，未重跑全量）。
 
+**统计观测（`c53d346`）**：`OptimizationStats` 新增 `dead_instructions_kept_for_warnings`，
+DCE 命中「因告警保留」分支时累加；`OptimizationStats.print` 与 `--verbose` 面板各输出一行。
+探针（1 条裸 `$GLOBALS['no_x'];`）实测 `kept = 1` / `removed = 0`，运行输出 `OK`；
+单测覆盖取值与 `resetStats` 归零。纯观测，无语义/性能影响。
+
 **结论**：方案 A 落地完成；未改 `hasSideEffects` 本体（避免经内联器影响性能）。
 
 
