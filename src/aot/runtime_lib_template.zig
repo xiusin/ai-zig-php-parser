@@ -24453,6 +24453,22 @@ pub fn php_array_push_type_guard(v: Value, allocator: Allocator) !void {
     try throwThrowableDiscard("Error", "Cannot use a scalar value as an array", allocator);
 }
 
+/// ★015-续3：字符串根偏移 `++/--` 类型卫兵（PHP 8.5.8 真值：不可捕获地抛
+///   Error("Cannot increment/decrement string offsets")；普通 `=` 字符写不受影响）。
+pub fn php_string_offset_inc_guard(v: Value, allocator: Allocator) !Value {
+    if (!v.isString()) return Value.initNull();
+    try throwThrowableDiscard("Error", "Cannot increment/decrement string offsets", allocator);
+    return Value.initNull();
+}
+
+/// ★015-续3：字符串根偏移复合赋值（`+=` / `.=` 等）类型卫兵
+///   （PHP 8.5.8 真值：Error("Cannot use assign-op operators with string offsets")）。
+pub fn php_string_offset_op_guard(v: Value, allocator: Allocator) !Value {
+    if (!v.isString()) return Value.initNull();
+    try throwThrowableDiscard("Error", "Cannot use assign-op operators with string offsets", allocator);
+    return Value.initNull();
+}
+
 /// array_push - 追加元素到数组
 pub fn php_array_push(arr: Value, values: []const Value, allocator: Allocator) !Value {
     if (!arr.isArray()) {

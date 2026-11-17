@@ -141,13 +141,35 @@ pub fn php_array_vivify(v: Value, allocator: Allocator) !Value
 |---|---|
 | 标量根专项探针（int/float/true set、int append、false set/inc、str 数字偏移 set/越界、str 非数字键、object） | 核心值语义与错误类型 **全对齐**（见 7.1；str++/object 消息两项登记边界） |
 | G21-f 新增（7 项：Error/TypeError 消息精确匹配、false 转数组、正常数组对照） | 7/7 PASS |
-| G21 全量 | **37/37**（a7+b4+c7+d6+e6+f7），rc=0 |
+| G21-g 新增（7 项：前置/后置 `++/--`、`+=`、`.=`、正常字符写、数组对照） | 7/7 PASS |
+| G21 全量 | **44/44**（a7+b4+c7+d6+e6+f7+g7），rc=0 |
 | `zig build` / `zig build test` | rc=0 / rc=0 |
 
 ### 7.4 剩余边界
 
-- `$s[0]++`（字符串数字偏移自增）：PHP 抛 `Error: Cannot increment/decrement string offsets`，AOT 目前无错且不改值（安全但缺异常）。需在增量写回点补字符串根类型卫兵（成本/收益低，待排期）。
+- **字符串数字偏移 `++/--`**：已修复（2026-11-17 续3，见 §7.5）。
 - object 作数组写：可捕获类一致（`Error`），消息为 `Call to undefined method X::offsetSet()` 而非 `Cannot use object of type X as array`。
 - `int_inc` 会在抛 Error 前额外打印一条 `Trying to access array offset on int` 警告（PHP 无）；`false_inc` 的 `Undefined array key "k"` 与 AOT `Trying to access array offset on false` 措辞不同——均为既有读路径告警口径，值/异常语义不受影响。
+
+### 7.5 续3：字符串偏移 `++/--` / 复合赋值类型卫兵（2026-11-17）
+
+PHP 8.5.8 真值：
+
+| 形态 | PHP |
+|---|---|
+| `$s='abc'; $s[0]++ / ++$s[0] / $s[0]--` | `Error: Cannot increment/decrement string offsets` |
+| `$s='abc'; $s[0] += 1 / $s[0] .= 'x'` | `Error: Cannot use assign-op operators with string offsets` |
+| `$s='abc'; $s[0] = 'X'` | 正常字符写（不受影响） |
+
+实现：
+
+- 新增编译期跟踪 `maybe_string_vars`：简单赋值 RHS 为 `.literal_string` ⇒ 标记，其余 ⇒ 清除（只影响卫兵是否插入，漏标退回现状）。
+- 新增 `emitStringOffsetRootGuard(target_node, is_op)`：链根为普通变量且被标记时，读根并调运行时卫兵（`.call` 自动异常路由）。
+- 复合赋值在**读操作数/算术之前**插卫兵（`+=` 不会先抛 `Unsupported operand types`）；`++/--` 在写回前插卫兵。
+- 运行时：`php_string_offset_inc_guard` / `php_string_offset_op_guard`（非字符串直通，字符串抛对应 Error）。
+
+验证：专项探针对拍 PHP **9/9 全等**（含未标记字符串退回现状）；G21-g 7/7；G21 全量 44/44；`zig build` / `zig build test` rc=0。
+
+剩余边界：仅覆盖「变量最近一次赋值为字符串字面量」；经函数返回/拼接等动态来源的字符串退回现状（不抛 Error、不改值）。
 
 

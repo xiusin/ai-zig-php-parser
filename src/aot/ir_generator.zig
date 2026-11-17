@@ -178,6 +178,10 @@ pub const IRGenerator = struct {
     ///   仅作「缺失根建链」写回路径的接管判据；漏标/误标只影响走哪条写回路径
     ///   （RMW 对非 null 值同样正确），不改变语义。
     maybe_null_vars: std.StringHashMapUnmanaged(void),
+    /// ★015-续3：最近一次赋值是字符串字面量的变量集合。
+    ///   仅作「字符串偏移 ++/-- / 复合赋值」类型卫兵的插入判据（PHP 8.5.8 抛 Error）；
+    ///   漏标只退回现状（无 Error），不产生新错误。
+    maybe_string_vars: std.StringHashMapUnmanaged(void),
     /// 当前函数是否有 this 参数（用于方法）
     current_has_this_param: bool = false,
     /// 引用参数集合（参数名 -> void）
@@ -369,6 +373,7 @@ pub const IRGenerator = struct {
             .global_vars = .{},
             .static_vars = .{},
             .maybe_null_vars = .{},
+            .maybe_string_vars = .{},
             .reference_params = .{},
             .function_ref_params = .{},
             .namespace_aliases = .{},
@@ -428,6 +433,54 @@ pub const IRGenerator = struct {
         _ = self.maybe_null_vars.remove(name);
     }
 
+    /// ★015-续3：标记「该变量最近一次赋值是字符串字面量」。
+    fn markMaybeStringVar(self: *Self, name: []const u8) void {
+        self.maybe_string_vars.put(self.allocator, name, {}) catch {};
+    }
+
+    /// ★015-续3：清除字符串标记（变量被赋非字符串值）。
+    fn clearMaybeStringVar(self: *Self, name: []const u8) void {
+        _ = self.maybe_string_vars.remove(name);
+    }
+
+    /// ★015-续3：字符串根偏移写的类型卫兵（`++/--` 或复合赋值）。
+    ///   仅当链根为普通变量且编译期标记为「最近赋值是字符串字面量」时插入；
+    ///   运行期若根确为字符串 ⇒ 抛 PHP 同款 Error（异常路由由 .call 发射自动处理）。
+    ///   `is_op=false` ⇒ `Cannot increment/decrement string offsets`；
+    ///   `is_op=true`  ⇒ `Cannot use assign-op operators with string offsets`。
+    fn emitStringOffsetRootGuard(self: *Self, target_node: *const Node, is_op: bool) !void {
+        if (target_node.tag != .array_access) return;
+        var root_idx: Node.Index = 0;
+        var root_name: []const u8 = "";
+        {
+            var probe = target_node;
+            while (true) {
+                if (probe.tag != .array_access) return;
+                const t_idx = probe.data.array_access.target;
+                const t = self.getNode(t_idx) orelse return;
+                if (t.tag == .variable) {
+                    root_idx = t_idx;
+                    root_name = self.getString(t.data.variable.name);
+                    break;
+                }
+                if (t.tag != .array_access) return;
+                probe = t;
+            }
+        }
+        if (root_name.len == 0) return;
+        if (std.mem.eql(u8, root_name, "$GLOBALS") or std.mem.eql(u8, root_name, "$this")) return;
+        if (!self.maybe_string_vars.contains(root_name)) return;
+
+        const root_val = try self.generateExpression(root_idx);
+        const args = try self.allocator.alloc(Register, 1);
+        args[0] = root_val;
+        _ = try self.emitWithResult(.{ .call = .{
+            .func_name = if (is_op) "php_string_offset_op_guard" else "php_string_offset_inc_guard",
+            .args = args,
+            .return_type = .php_value,
+        } }, .php_value);
+    }
+
     fn putRefVar(self: *Self, name: []const u8) !void {
         if (!self.isRefVar(name)) {
             try self.ref_vars.append(self.allocator, name);
@@ -477,6 +530,7 @@ pub const IRGenerator = struct {
 
         self.global_vars.deinit(self.allocator);
         self.maybe_null_vars.deinit(self.allocator);
+        self.maybe_string_vars.deinit(self.allocator);
         self.decl_typedef_map.deinit(self.allocator);
     }
 
@@ -4947,8 +5001,14 @@ pub const IRGenerator = struct {
                     } else {
                         self.clearMaybeNullVar(var_name);
                     }
+                    if (rhs_node.tag == .literal_string) {
+                        self.markMaybeStringVar(var_name);
+                    } else {
+                        self.clearMaybeStringVar(var_name);
+                    }
                 } else {
                     self.clearMaybeNullVar(var_name);
+                    self.clearMaybeStringVar(var_name);
                 }
 
                 // 检查是否是引用变量（foreach引用 / $ref = &$orig）
@@ -5840,6 +5900,9 @@ pub const IRGenerator = struct {
             return;
         }
 
+        // ★015-续3：字符串根偏移复合赋值 ⇒ 在算术/拼接前抛 PHP 同款 Error
+        try self.emitStringOffsetRootGuard(target_node, true);
+
         // 检查是否是引用变量
         var is_ref = false;
         var ref_ptr_reg: ?Register = null; // 指针寄存器
@@ -6321,6 +6384,9 @@ pub const IRGenerator = struct {
                 if (compound_data.op == .double_question_equal) {
                     break :blk try self.generateNullCoalesceAssign(compound_data.target, compound_data.value);
                 }
+
+                // ★015-续3：字符串根偏移复合赋值 ⇒ 在算术/拼接前抛 PHP 同款 Error
+                try self.emitStringOffsetRootGuard(target_node, true);
 
                 // Generate current value of target (read)
                 const current_value = try self.generateExpression(compound_data.target);
@@ -7435,6 +7501,8 @@ pub const IRGenerator = struct {
                         } else if (try self.tryEmitUndefinedArrayRootWrite(en, new_value)) {
                             // ★015：普通变量缺失根已建链并写回
                         } else {
+                            // ★015-续3：字符串根 ⇒ 运行期类型卫兵（++/-- Error）
+                            try self.emitStringOffsetRootGuard(en, false);
                             const array_reg = try self.generateExpression(en.data.array_access.target);
                             if (en.data.array_access.index) |idx| {
                                 const key_reg = try self.generateExpression(idx);
@@ -7581,6 +7649,8 @@ pub const IRGenerator = struct {
                     } else if (try self.tryEmitUndefinedArrayRootWrite(en, new_value)) {
                         // ★015：普通变量缺失根已建链并写回
                     } else {
+                        // ★015-续3：字符串根 ⇒ 运行期类型卫兵（++/-- Error）
+                        try self.emitStringOffsetRootGuard(en, false);
                         const array_reg = try self.generateExpression(en.data.array_access.target);
                         if (en.data.array_access.index) |idx| {
                             const key_reg = try self.generateExpression(idx);

@@ -275,4 +275,38 @@ function f_array_ok() {
 }
 t("f.array_ok", f_array_ok() === 2);
 
+// ---- g) 字符串数字偏移 ++/--/复合赋值 ⇒ Error（★AOT-CODEGEN-015 续3）----
+t("g.post_inc", catch_msg(function () {
+    $s = "abc";
+    $s[0]++;
+}) === "Error:Cannot increment/decrement string offsets");
+t("g.pre_inc", catch_msg(function () {
+    $s = "abc";
+    ++$s[0];
+}) === "Error:Cannot increment/decrement string offsets");
+t("g.post_dec", catch_msg(function () {
+    $s = "abc";
+    $s[0]--;
+}) === "Error:Cannot increment/decrement string offsets");
+t("g.add_assign", catch_msg(function () {
+    $s = "abc";
+    $s[0] += 1;
+}) === "Error:Cannot use assign-op operators with string offsets");
+t("g.dot_assign", catch_msg(function () {
+    $s = "abc";
+    $s[0] .= "x";
+}) === "Error:Cannot use assign-op operators with string offsets");
+function g_str_set_ok() {
+    $s = "abc";
+    $s[1] = "Y";
+    return $s;
+}
+t("g.string_set_ok", g_str_set_ok() === "aYc");
+function g_array_inc_ok() {
+    $a = ['n' => 1];
+    $a['n']++;
+    return $a['n'];
+}
+t("g.array_inc_ok", g_array_inc_ok() === 2);
+
 echo "G21 DONE\n";
