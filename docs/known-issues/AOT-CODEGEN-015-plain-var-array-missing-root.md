@@ -268,6 +268,40 @@ h 组把 `set_error_handler(closure)` ×2、`try/catch`、`$GLOBALS[...]` 建链
 - 主作用域 a~e 组仍贡献 `__main__` 约 20.8 万行；若后续再遇编译耗时，可按同法把各组主体函数化（当前 76s 已满足迭代需求，暂不继续）。
 - 探针编写规范建议：**闭包 / try-catch / 大量 `$GLOBALS` 链式写应放入命名函数**，避免 `__main__` 巨型化。
 
+### 9.5 评估：`global_get_dynamic` 读告警的副作用模型（2026-11-17）
+
+**现状判定**（`optimizer.zig`）：
+
+| 机制 | 现状 | 影响 |
+|---|---|---|
+| `hasSideEffects` | `global_get` / `global_get_dynamic` ⇒ **false** | DCE 删除未使用的全局读 ⇒ 告警丢失（h.globals_missing 在函数内实测失败；主作用域因写全局变量保留） |
+| LICM | `isLoopInvariant` 兜底 `areOperandsInvariant`，其 switch **无** `global_get*` 分支 ⇒ `else => false` | **不提升**全局读（与实测一致） |
+| CSE | `hashExpression` 无 `global_get*` 分支 ⇒ `return 0` | **不参与** CSE |
+| 内联器 | 使用 `hasSideEffects` 本体 | 若改本体将改变内联决策 |
+
+**实测**（>200KB 生成码 ⇒ `ReleaseFast`，LICM/CSE/DCE 全开）：
+
+- 循环内缺失全局读（3 次迭代）⇒ AOT 告警 **3 次**，与 PHP 一致（LICM 未提升、CSE 未合并）。
+- 循环内 `$g++` + 读 `$g` ⇒ 输出 `1,2,3,4,5` 与 PHP 一致（无陈旧值提升）。
+
+**方案对比**：
+
+| 方案 | DCE 保留告警 | LICM/CSE 语义 | 性能影响 | 成本 | 结论 |
+|---|---|---|---|---|---|
+| **A. DCE 局部放宽**（仿 F-45 `isRaisableArithmetic`） | ✅ | 不变（本就未提升/未合并） | 零 | ~15 行 | **推荐** |
+| B. `hasSideEffects = true` | ✅ | 不变 | 影响内联器决策 | 2 行 | 需性能评审，不推荐 |
+| C. 仅探针改用读取结果 | ❌ 未修根因 | — | 零 | 0 | 仅规避 |
+
+**方案 A 实施要点**（未落地，待确认）：
+
+1. 新增 `isObservableGlobalRead(inst)`：`global_get` / `global_get_dynamic` ⇒ true（缺失时 `emitWarning`，可被 `set_error_handler` 捕获甚至抛异常）。
+2. DCE Phase 3 删除条件追加 `and !self.isObservableGlobalRead(inst)`；**不改** `hasSideEffects` 本体。
+3. 覆盖两种形态：`$x;` 裸读（Undefined variable）、`$GLOBALS['k'];`（Undefined global variable）。
+4. 回归：720 语料 `$GLOBALS` 出现 0 次、裸变量语句 0 条 ⇒ 预期零漂移；G21 增断言（函数内未使用全局读的告警保留）。
+5. 成本：编译期仅多保留 1 条指令；运行期零变化（读本就执行）。
+
+**结论**：推荐方案 A；不推荐改 `hasSideEffects` 本体（会经内联器影响性能，需专门基准评审）。
+
 
 
 
