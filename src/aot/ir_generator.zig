@@ -182,6 +182,9 @@ pub const IRGenerator = struct {
     ///   仅作「字符串偏移 ++/-- / 复合赋值」类型卫兵的插入判据（PHP 8.5.8 抛 Error）；
     ///   漏标只退回现状（无 Error），不产生新错误。
     maybe_string_vars: std.StringHashMapUnmanaged(void),
+    /// ★告警语义：最近一次赋值为数字/true 字面量的变量集合。
+    ///   用于在 `++/--/复合赋值` 读操作数之前直接抛 Write-Error（PHP 不产生读告警）。
+    maybe_num_vars: std.StringHashMapUnmanaged(void),
     /// 当前函数是否有 this 参数（用于方法）
     current_has_this_param: bool = false,
     /// 引用参数集合（参数名 -> void）
@@ -374,6 +377,7 @@ pub const IRGenerator = struct {
             .static_vars = .{},
             .maybe_null_vars = .{},
             .maybe_string_vars = .{},
+            .maybe_num_vars = .{},
             .reference_params = .{},
             .function_ref_params = .{},
             .namespace_aliases = .{},
@@ -443,6 +447,97 @@ pub const IRGenerator = struct {
         _ = self.maybe_string_vars.remove(name);
     }
 
+    /// ★告警语义：标记「该变量最近一次赋值为数字/true 字面量」。
+    fn markMaybeNumVar(self: *Self, name: []const u8) void {
+        self.maybe_num_vars.put(self.allocator, name, {}) catch {};
+    }
+
+    /// ★告警语义：清除数字标记（变量被赋其他值）。
+    fn clearMaybeNumVar(self: *Self, name: []const u8) void {
+        _ = self.maybe_num_vars.remove(name);
+    }
+
+    /// ★告警语义：本函数此前从未定义的普通变量根（与 015 接管判据一致）。
+    fn isNeverDefinedLocalRoot(self: *Self, name: []const u8) bool {
+        const is_main = if (self.current_function) |func| std.mem.eql(u8, func.name, "__main__") else false;
+        if (self.global_vars.contains(name)) return false;
+        if (is_main) return true;
+        if (self.lookupVarRegister(name) != null) return false;
+        if (self.isRefVar(name)) return false;
+        if (self.static_vars.contains(name)) return false;
+        if (self.reference_params.contains(name)) return false;
+        return true;
+    }
+
+    /// ★告警语义：`++/--/复合赋值` 的操作数读。
+    ///   根为 null/false 标记（或本函数从未定义）的 `$x[k]` ⇒ 用 PHP 读口径
+    ///   `Undefined array key "k"`（替代 `Trying to access array offset on null`）。
+    fn generateIncReadOperand(self: *Self, expr_idx: Node.Index) !Register {
+        const node = self.getNode(expr_idx) orelse return self.generateExpression(expr_idx);
+        if (node.tag == .array_access) {
+            const access = node.data.array_access;
+            if (access.index) |idx| {
+                if (self.getNode(access.target)) |base_node| {
+                    if (base_node.tag == .variable) {
+                        const name = self.getString(base_node.data.variable.name);
+                        const special = !std.mem.eql(u8, name, "$GLOBALS") and
+                            !std.mem.eql(u8, name, "$this") and
+                            (self.maybe_null_vars.contains(name) or self.isNeverDefinedLocalRoot(name));
+                        if (special) {
+                            const root_reg = try self.generateExpression(access.target);
+                            const key_reg = try self.generateExpression(idx);
+                            const args = try self.allocator.alloc(Register, 2);
+                            args[0] = root_reg;
+                            args[1] = key_reg;
+                            return self.emitWithResult(.{ .call = .{
+                                .func_name = "php_array_read_for_inc",
+                                .args = args,
+                                .return_type = .php_value,
+                            } }, .php_value);
+                        }
+                    }
+                }
+            }
+        }
+        return self.generateExpression(expr_idx);
+    }
+
+    /// ★告警语义：已知「数字/true 字面量根」的数组元素 `++/--/复合赋值` ⇒ 读前直接抛
+    ///   Error("Cannot use a scalar value as an array")，避免 PHP 不存在的
+    ///   「Trying to access array offset on int」读告警。
+    fn emitScalarNumRootOpGuard(self: *Self, expr_idx: Node.Index) !void {
+        const node = self.getNode(expr_idx) orelse return;
+        if (node.tag != .array_access) return;
+        var probe = node;
+        var root_idx: Node.Index = 0;
+        var root_name: []const u8 = "";
+        while (true) {
+            if (probe.tag != .array_access) return;
+            const t_idx = probe.data.array_access.target;
+            const t = self.getNode(t_idx) orelse return;
+            if (t.tag == .variable) {
+                root_idx = t_idx;
+                root_name = self.getString(t.data.variable.name);
+                break;
+            }
+            if (t.tag != .array_access) return;
+            probe = t;
+        }
+        if (root_name.len == 0) return;
+        if (std.mem.eql(u8, root_name, "$GLOBALS") or std.mem.eql(u8, root_name, "$this")) return;
+        if (!self.maybe_num_vars.contains(root_name)) return;
+        // 跨函数同名标记不可信：本函数从未定义的根不接管（避免误抛）。
+        if (self.isNeverDefinedLocalRoot(root_name)) return;
+        const root_reg = try self.generateExpression(root_idx);
+        const args = try self.allocator.alloc(Register, 1);
+        args[0] = root_reg;
+        _ = try self.emitWithResult(.{ .call = .{
+            .func_name = "php_scalar_array_op_error",
+            .args = args,
+            .return_type = .php_value,
+        } }, .php_value);
+    }
+
     /// ★015-续3：字符串根偏移写的类型卫兵（`++/--` 或复合赋值）。
     ///   仅当链根为普通变量且编译期标记为「最近赋值是字符串字面量」时插入；
     ///   运行期若根确为字符串 ⇒ 抛 PHP 同款 Error（异常路由由 .call 发射自动处理）。
@@ -470,6 +565,8 @@ pub const IRGenerator = struct {
         if (root_name.len == 0) return;
         if (std.mem.eql(u8, root_name, "$GLOBALS") or std.mem.eql(u8, root_name, "$this")) return;
         if (!self.maybe_string_vars.contains(root_name)) return;
+        // 跨函数同名标记不可信：本函数从未定义的根不接管（避免重复告警/误判）。
+        if (self.isNeverDefinedLocalRoot(root_name)) return;
 
         const root_val = try self.generateExpression(root_idx);
         const args = try self.allocator.alloc(Register, 1);
@@ -531,6 +628,7 @@ pub const IRGenerator = struct {
         self.global_vars.deinit(self.allocator);
         self.maybe_null_vars.deinit(self.allocator);
         self.maybe_string_vars.deinit(self.allocator);
+        self.maybe_num_vars.deinit(self.allocator);
         self.decl_typedef_map.deinit(self.allocator);
     }
 
@@ -5006,9 +5104,17 @@ pub const IRGenerator = struct {
                     } else {
                         self.clearMaybeStringVar(var_name);
                     }
+                    const rhs_num = rhs_node.tag == .literal_int or rhs_node.tag == .literal_float or
+                        (rhs_node.tag == .literal_bool and rhs_node.main_token.tag == .k_true);
+                    if (rhs_num) {
+                        self.markMaybeNumVar(var_name);
+                    } else {
+                        self.clearMaybeNumVar(var_name);
+                    }
                 } else {
                     self.clearMaybeNullVar(var_name);
                     self.clearMaybeStringVar(var_name);
+                    self.clearMaybeNumVar(var_name);
                 }
 
                 // 检查是否是引用变量（foreach引用 / $ref = &$orig）
@@ -5902,6 +6008,8 @@ pub const IRGenerator = struct {
 
         // ★015-续3：字符串根偏移复合赋值 ⇒ 在算术/拼接前抛 PHP 同款 Error
         try self.emitStringOffsetRootGuard(target_node, true);
+        // ★告警语义：已知数字/true 根 ⇒ 读前直接抛 Write-Error（PHP 无读告警）
+        try self.emitScalarNumRootOpGuard(compound_data.target);
 
         // 检查是否是引用变量
         var is_ref = false;
@@ -5927,8 +6035,8 @@ pub const IRGenerator = struct {
                 current_value = try self.generateExpression(compound_data.target);
             }
         } else {
-            // 非变量目标（如数组元素），正常生成
-            current_value = try self.generateExpression(compound_data.target);
+            // 非变量目标（如数组元素）——★告警语义：null/false/未定义根走 PHP 读口径
+            current_value = try self.generateIncReadOperand(compound_data.target);
         }
 
         // Generate right-hand side value
@@ -6387,9 +6495,12 @@ pub const IRGenerator = struct {
 
                 // ★015-续3：字符串根偏移复合赋值 ⇒ 在算术/拼接前抛 PHP 同款 Error
                 try self.emitStringOffsetRootGuard(target_node, true);
+                // ★告警语义：已知数字/true 根 ⇒ 读前直接抛 Write-Error（PHP 无读告警）
+                try self.emitScalarNumRootOpGuard(compound_data.target);
 
                 // Generate current value of target (read)
-                const current_value = try self.generateExpression(compound_data.target);
+                // ★告警语义：null/false/未定义根走 PHP 读口径（Undefined array key）
+                const current_value = try self.generateIncReadOperand(compound_data.target);
 
                 // Generate right-hand side value
                 const rhs_value = try self.generateExpression(compound_data.value);
@@ -7285,7 +7396,11 @@ pub const IRGenerator = struct {
         }
 
         // ④ 读根 → 缺失建链（null ⇒ []；已数组直通，不分配）。
-        const root_val = try self.generateExpression(root_idx);
+        //   从未定义的根：静默读（操作数读已发过 Undefined variable，避免重复告警）。
+        const root_val = if (self.isNeverDefinedLocalRoot(root_name))
+            try self.emitWithResult(.{ .global_get = .{ .name = root_name, .no_warn = true } }, .php_value)
+        else
+            try self.generateExpression(root_idx);
         const viv_args = try self.allocator.alloc(Register, 1);
         viv_args[0] = root_val;
         const base = try self.emitWithResult(.{ .call = .{
@@ -7393,8 +7508,11 @@ pub const IRGenerator = struct {
 
         // 处理前置递增递减运算符
         if (unary_data.op == .plus_plus or unary_data.op == .minus_minus) {
+            // ★告警语义：已知数字/true 根 ⇒ 读前直接抛 Write-Error（PHP 无读告警）
+            try self.emitScalarNumRootOpGuard(unary_data.expr);
             // 生成表达式（获取变量的值）
-            const operand_reg = try self.generateExpression(unary_data.expr);
+            // ★告警语义：null/false/未定义根走 PHP 读口径（Undefined array key）
+            const operand_reg = try self.generateIncReadOperand(unary_data.expr);
 
             // 生成递增/递减操作（使用运行时函数，正确处理字符串 Perl 风格递增）
             const inc_args = try self.allocator.alloc(Register, 1);
@@ -7555,8 +7673,10 @@ pub const IRGenerator = struct {
     fn generatePostfixExpr(self: *Self, node: *const Node) !Register {
         const postfix_data = node.data.postfix_expr;
 
-        // 生成表达式（获取变量的值）
-        const operand_reg = try self.generateExpression(postfix_data.expr);
+        // ★告警语义：已知数字/true 根 ⇒ 读前直接抛 Write-Error（PHP 无读告警）
+        try self.emitScalarNumRootOpGuard(postfix_data.expr);
+        // ★告警语义：null/false/未定义根走 PHP 读口径（Undefined array key）
+        const operand_reg = try self.generateIncReadOperand(postfix_data.expr);
 
         // 在SSA形式中，operand_reg是不可变的，所以它就是原始值
         // 我们可以直接使用它作为返回值
@@ -10406,6 +10526,23 @@ pub const IRGenerator = struct {
     /// Generate IR for array access
     fn generateArrayAccess(self: *Self, node: *const Node) !Register {
         const access_data = node.data.array_access;
+
+        // ★告警语义：`$GLOBALS[k]` 读走全局表直读（缺失 ⇒ PHP「Undefined global variable $k」，
+        //   而非快照数组的「Undefined array key」）；isset/coalesce 走独立静默路径，不受影响。
+        if (access_data.index) |idx| {
+            if (self.getNode(access_data.target)) |base_node| {
+                if (base_node.tag == .variable) {
+                    const base_name = self.getString(base_node.data.variable.name);
+                    if (std.mem.eql(u8, base_name, "$GLOBALS")) {
+                        const key_reg = try self.generateExpression(idx);
+                        return self.emitWithResult(.{ .global_get_dynamic = .{
+                            .name_reg = key_reg,
+                            .via_globals = true,
+                        } }, .php_value);
+                    }
+                }
+            }
+        }
 
         const arr_reg = try self.generateExpression(access_data.target);
 

@@ -878,7 +878,12 @@ pub const Instruction = struct {
         /// Unset global variable
         global_unset: struct { name: Register },
         /// Get global variable dynamically (variable variable)
-        global_get_dynamic: struct { name_reg: Register },
+        global_get_dynamic: struct {
+            name_reg: Register,
+            /// ★告警语义：`via_globals=true` ⇒ 缺失时发「Undefined global variable $x」
+            /// （`$GLOBALS[k]` 读），否则「Undefined variable $x」（`$$name` 等）。
+            via_globals: bool = false,
+        },
         /// Set global variable dynamically (variable variable)
         global_set_dynamic: struct { name_reg: Register, value: Register },
         /// Bind global variable reference: $target = &$source

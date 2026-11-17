@@ -2219,6 +2219,15 @@ pub const NativeLinker = struct {
             \\}
             \\
             \\pub fn getGlobalVar(name: []const u8) runtime.Value {
+            \\    return getGlobalVarImpl(name, false);
+            \\}
+            \\
+            \\/// ★告警语义：`$GLOBALS[k]` 读缺失 ⇒ PHP「Undefined global variable $x」
+            \\pub fn getGlobalVarGlobal(name: []const u8) runtime.Value {
+            \\    return getGlobalVarImpl(name, true);
+            \\}
+            \\
+            \\fn getGlobalVarImpl(name: []const u8, comptime global_ctx: bool) runtime.Value {
             \\    // Closure::bind/bindTo: $this 优先从绑定栈获取
             \\    if (std.mem.eql(u8, name, "$this")) {
             \\        const bound = runtime.getClosureBoundThis();
@@ -2252,7 +2261,7 @@ pub const NativeLinker = struct {
             \\    // 再查找全局变量表
             \\    if (!global_vars_initialized) {
             \\        var wbuf: [256]u8 = undefined;
-            \\        const wmsg = std.fmt.bufPrint(&wbuf, "Undefined variable {s}", .{name}) catch "Undefined variable";
+            \\        const wmsg = std.fmt.bufPrint(&wbuf, if (global_ctx) "Undefined global variable {s}" else "Undefined variable {s}", .{name}) catch "Undefined variable";
             \\        runtime.emitWarning(wmsg);
             \\        return runtime.Value.initNull();
             \\    }
@@ -2266,7 +2275,7 @@ pub const NativeLinker = struct {
             \\        return result;
             \\    }
             \\    var wbuf2: [256]u8 = undefined;
-            \\    const wmsg2 = std.fmt.bufPrint(&wbuf2, "Undefined variable {s}", .{name}) catch "Undefined variable";
+            \\    const wmsg2 = std.fmt.bufPrint(&wbuf2, if (global_ctx) "Undefined global variable {s}" else "Undefined variable {s}", .{name}) catch "Undefined variable";
             \\    runtime.emitWarning(wmsg2);
             \\    return runtime.Value.initNull();
             \\}
@@ -2445,6 +2454,18 @@ pub const NativeLinker = struct {
             \\    const prefixed = try std.fmt.allocPrint(runtime.runtime_allocator, "${s}", .{name_str.data});
             \\    defer runtime.runtime_allocator.free(prefixed);
             \\    return getGlobalVar(prefixed);
+            \\}
+            \\
+            \\/// ★告警语义：`$GLOBALS[k]` 动态键读（缺失 ⇒ Undefined global variable）
+            \\pub fn getGlobalVarDynamicGlobal(name_val: runtime.Value) anyerror!runtime.Value {
+            \\    const name_str = try name_val.toString(runtime.runtime_allocator);
+            \\    defer name_str.release(runtime.runtime_allocator);
+            \\    if (name_str.data.len > 0 and name_str.data[0] == '$') {
+            \\        return getGlobalVarGlobal(name_str.data);
+            \\    }
+            \\    const prefixed = try std.fmt.allocPrint(runtime.runtime_allocator, "${s}", .{name_str.data});
+            \\    defer runtime.runtime_allocator.free(prefixed);
+            \\    return getGlobalVarGlobal(prefixed);
             \\}
             \\
             \\pub fn setGlobalVarDynamic(name_val: runtime.Value, value: runtime.Value) !void {
@@ -4989,6 +5010,10 @@ pub const NativeLinker = struct {
         // ★015-续3：字符串根偏移 `++/--` / 复合赋值的类型卫兵（PHP 8.5.8 错误语义）
         .{ "php_string_offset_inc_guard", bi(.{ .runtime_name = "php_string_offset_inc_guard", .needs_allocator = true }) },
         .{ "php_string_offset_op_guard", bi(.{ .runtime_name = "php_string_offset_op_guard", .needs_allocator = true }) },
+        // ★告警语义：已知数字/true 根的数组元素读前直接抛错（无读告警）
+        .{ "php_scalar_array_op_error", bi(.{ .runtime_name = "php_scalar_array_op_error", .needs_allocator = true }) },
+        // ★告警语义：null/false/未定义根的 `++/复合` 读口径（Undefined array key，无 Trying 告警）
+        .{ "php_array_read_for_inc", bi(.{ .runtime_name = "php_array_read_for_inc", .needs_allocator = true }) },
         .{ "php_object_get_ref", bi(.{ .runtime_name = "php_object_get_ref", .needs_allocator = true }) },
         // ★批次十二（F-13b）：preg by-ref 数组下标的 copy-in 静默读（coalesce 语义，
         //   不存在 ⇒ null 不告警——PHP by-ref auto-vivify 不对未定义元素告警）。
@@ -29073,7 +29098,11 @@ pub const NativeLinker = struct {
                     }
                     try writer.writeAll(".release(runtime.runtime_allocator);\n");
                     try self.writeRegAssignmentPrefix(writer, reg.id);
-                    try writer.print("try getGlobalVarDynamic(reg_{d});\n", .{op.name_reg.id});
+                    if (op.via_globals) {
+                        try writer.print("try getGlobalVarDynamicGlobal(reg_{d});\n", .{op.name_reg.id});
+                    } else {
+                        try writer.print("try getGlobalVarDynamic(reg_{d});\n", .{op.name_reg.id});
+                    }
                 }
             },
             .global_set_dynamic => |op| {

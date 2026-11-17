@@ -309,4 +309,35 @@ function g_array_inc_ok() {
 }
 t("g.array_inc_ok", g_array_inc_ok() === 2);
 
+// ---- h) 告警/提醒语义（★告警语义对齐）----
+$GLOBALS['h_warns'] = [];
+set_error_handler(function ($no, $str) {
+    $GLOBALS['h_warns'][] = $str;
+    return true;
+});
+$hx = 5;
+try {
+    $hx['k']++;
+} catch (Throwable $e) {
+}
+$hn = null;
+$hn['k']++;
+$hq['k']++;
+$hg = $GLOBALS['h_missing_global'];
+restore_error_handler();
+
+function h_warn_count($needle) {
+    $n = 0;
+    foreach ($GLOBALS['h_warns'] as $m) {
+        if (strpos($m, $needle) !== false) {
+            $n++;
+        }
+    }
+    return $n;
+}
+t("h.inc_int_no_read_warn", h_warn_count("Trying to access array offset on int") === 0);
+t("h.inc_null_key_warn", h_warn_count('Undefined array key "k"') >= 2);
+t("h.inc_undef_var_warn", h_warn_count('Undefined variable $hq') === 1);
+t("h.globals_missing", h_warn_count('Undefined global variable $h_missing_global') === 1);
+
 echo "G21 DONE\n";

@@ -172,4 +172,47 @@ PHP 8.5.8 真值：
 
 剩余边界：仅覆盖「变量最近一次赋值为字符串字面量」；经函数返回/拼接等动态来源的字符串退回现状（不抛 Error、不改值）。
 
+---
+
+## 八、续4：告警 / 提醒语义对齐（2026-11-17）
+
+### 8.1 对拍真值（PHP 8.5.8，`set_error_handler` 采集）
+
+| 形态 | PHP 真值 | 修复前 AOT |
+|---|---|---|
+| 读 `$x['k']`（int/float/true/false/null） | `Trying to access array offset on <type>` | ✓ 一致（措辞本就相同） |
+| 读 `$s['k']`（字符串非数字键） | `TypeError: Cannot access offset of type string on string` | ✓ 一致 |
+| 读 `$a['k']`（数组缺键） | `Undefined array key "k"`（带引号） | ✓ 一致 |
+| 读 `$zz`（未定义变量） | `Undefined variable $zz` | ✓ 一致 |
+| 读 `$GLOBALS['gg']`（缺失） | **`Undefined global variable $gg`** | ✗ `Undefined array key "gg"` |
+| `$x=5; $x['k']++` | 仅 `Error: Cannot use a scalar value as an array` | ✗ 先多一条 `Trying to access array offset on int` |
+| `$x=null; $x['k']++` | `Undefined array key "k"` | ✗ `Trying to access array offset on null` |
+| `$q['k']++`（`$q` 未定义） | `Undefined variable $q` + `Undefined array key "k"` | ✗ 第二条为 `Trying ... on null` |
+| `$x=false; $x['k']++` | `Deprecated` + `Undefined array key "k"` | ✗ `Trying ... on false` + `Deprecated`（内容齐、顺序反） |
+
+### 8.2 修复
+
+| 文件 | 变更 |
+|---|---|
+| `ir.zig` | `global_get_dynamic` 增 `via_globals: bool = false`（`$GLOBALS[k]` 读专用告警口径） |
+| `native_linker.zig` | `getGlobalVar` 重构为 `getGlobalVarImpl(name, comptime global_ctx)`，新增 `getGlobalVarGlobal` / `getGlobalVarDynamicGlobal`（缺失 ⇒ `Undefined global variable $x`）；`.global_get_dynamic` 按 `via_globals` 分派 |
+| `ir_generator.zig` | `generateArrayAccess`：`$GLOBALS[k]` 读改走 `global_get_dynamic(via_globals)`（isset/coalesce 独立静默路径不受影响）；新增 `maybe_num_vars` 跟踪（int/float/true 字面量）与 `emitScalarNumRootOpGuard`（读前按运行期类型抛 Error）；新增 `generateIncReadOperand`：null/false/未定义根的 `++/复合` 读走 `php_array_read_for_inc`（`Undefined array key` 口径），其余走常规读；015 建链写回对未定义根用 `global_get(no_warn)` 静默读根，消除重复 `Undefined variable` |
+| `runtime_lib_template.zig` | 新增 `php_scalar_array_op_error`（int/float/true ⇒ Error，数组/字符串/null/false 直通）、`php_array_read_for_inc`（null/false ⇒ `Undefined array key "<k>"`；其余转 `php_array_get` 常规语义，保证首轮转换后的循环累加正确） |
+
+### 8.3 验证
+
+| 项 | 结果 |
+|---|---|
+| 告警专项探针（16 个形态逐行 diff） | 与 PHP **仅剩 1 处顺序差**（false 根的 Deprecated/Warning 先后），内容全等 |
+| G21-h 新增（4 项：int 无读告警 / null 缺键告警 / 未定义变量告警计数 / `$GLOBALS` 缺失措辞） | 4/4 PASS |
+| G21 全量 | **48/48**（a7+b4+c7+d6+e6+f7+g7+h4），rc=0 |
+| `zig build` / `zig build test` | rc=0 / rc=0 |
+
+### 8.4 剩余边界
+
+- `$x=false; $x['k']++`：AOT 为 `Warning` → `Deprecated`，PHP 为 `Deprecated` → `Warning`（内容一致，顺序不同；需给 vivify 增加「已告警」标记，成本/收益低）。
+- 数字根卫兵仅对「字面量赋值标记」生效：经函数返回/动态来源的 int/float/true 根仍会先出现读告警再抛写 Error（PHP 只有 Error）。
+- 未定义根的第二次 `Undefined variable` 已消除（静默读根）；跨函数同名标记不接管（避免误抛）。
+
+
 

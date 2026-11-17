@@ -24469,6 +24469,36 @@ pub fn php_string_offset_op_guard(v: Value, allocator: Allocator) !Value {
     return Value.initNull();
 }
 
+/// ★告警语义：已知「数字/true 字面量根」的数组元素 `++/--/复合赋值`——读前按运行期类型
+///   卫兵：确为 int/float/true ⇒ 抛 Error（PHP 不产生读告警）；数组/字符串/null/false 直通
+///   （标记可能因跨函数同名/中途变更而过时，必须看运行期类型）。
+pub fn php_scalar_array_op_error(root: Value, allocator: Allocator) !Value {
+    if (root.isArray() or root.isString() or root.isNull()) return Value.initNull();
+    if (root.isBool() and !root.asBool()) return Value.initNull();
+    try throwThrowableDiscard("Error", "Cannot use a scalar value as an array", allocator);
+    return Value.initNull();
+}
+
+/// ★告警语义：`$x[k]++/复合赋值` 中根为 null/false（或未定义）时的读口径。
+///   PHP 真值：不产生 `Trying to access array offset on null`，而是
+///   `Warning: Undefined array key "k"` 后按 null 参与运算。
+pub fn php_array_read_for_inc(root: Value, key: Value, allocator: Allocator) !Value {
+    // 仅 null/false 根走特判（PHP：++/复合读不发 Trying 告警，而发 Undefined array key）；
+    // 其余（首轮转换后的数组、动态值）走常规 PHP 读语义，保证循环内累加正确。
+    if (root.isNull() or (root.isBool() and !root.asBool())) {
+        var buf: [512]u8 = undefined;
+        var msg: []const u8 = "Undefined array key";
+        if (key.isString()) {
+            msg = std.fmt.bufPrint(&buf, "Undefined array key \"{s}\"", .{key.asString().data}) catch "Undefined array key";
+        } else {
+            msg = std.fmt.bufPrint(&buf, "Undefined array key {d}", .{key.toInt()}) catch "Undefined array key";
+        }
+        emitWarning(msg);
+        return Value.initNull();
+    }
+    return php_array_get(root, key, allocator);
+}
+
 /// array_push - 追加元素到数组
 pub fn php_array_push(arr: Value, values: []const Value, allocator: Allocator) !Value {
     if (!arr.isArray()) {
