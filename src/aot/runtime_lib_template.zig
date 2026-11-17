@@ -24485,7 +24485,10 @@ pub fn php_scalar_array_op_error(root: Value, allocator: Allocator) !Value {
 pub fn php_array_read_for_inc(root: Value, key: Value, allocator: Allocator) !Value {
     // 仅 null/false 根走特判（PHP：++/复合读不发 Trying 告警，而发 Undefined array key）；
     // 其余（首轮转换后的数组、动态值）走常规 PHP 读语义，保证循环内累加正确。
-    if (root.isNull() or (root.isBool() and !root.asBool())) {
+    // ★顺序：false 的 Deprecated 由写回 vivify 发出、Undefined array key 由写回补发
+    //   （php_false_inc_key_warn），读路径静默 ⇒ 与 PHP「Deprecated → Warning」一致。
+    if (root.isBool() and !root.asBool()) return Value.initNull();
+    if (root.isNull()) {
         var buf: [512]u8 = undefined;
         var msg: []const u8 = "Undefined array key";
         if (key.isString()) {
@@ -24497,6 +24500,21 @@ pub fn php_array_read_for_inc(root: Value, key: Value, allocator: Allocator) !Va
         return Value.initNull();
     }
     return php_array_get(root, key, allocator);
+}
+
+/// ★告警顺序：false 根 `++/复合` 的 Undefined array key 补发（在 vivify 的 Deprecated 之后）。
+pub fn php_false_inc_key_warn(root: Value, key: Value, allocator: Allocator) !Value {
+    _ = allocator;
+    if (!(root.isBool() and !root.asBool())) return Value.initNull();
+    var buf: [512]u8 = undefined;
+    var msg: []const u8 = "Undefined array key";
+    if (key.isString()) {
+        msg = std.fmt.bufPrint(&buf, "Undefined array key \"{s}\"", .{key.asString().data}) catch "Undefined array key";
+    } else {
+        msg = std.fmt.bufPrint(&buf, "Undefined array key {d}", .{key.toInt()}) catch "Undefined array key";
+    }
+    emitWarning(msg);
+    return Value.initNull();
 }
 
 /// array_push - 追加元素到数组

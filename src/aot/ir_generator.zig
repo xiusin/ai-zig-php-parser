@@ -5204,7 +5204,7 @@ pub const IRGenerator = struct {
                     return value_reg;
                 }
                 // ★AOT-CODEGEN-015：普通变量根缺失时的数组建链写回（仅编译期从未定义根）。
-                if (try self.tryEmitUndefinedArrayRootWrite(target_node, value_reg)) {
+                if (try self.tryEmitUndefinedArrayRootWrite(target_node, value_reg, false)) {
                     return value_reg;
                 }
                 // 递归收集所有嵌套的键
@@ -6096,7 +6096,7 @@ pub const IRGenerator = struct {
             .array_access => {
                 if (try self.tryEmitGlobalsElementWrite(target_node, result_reg)) {
                     // ★014-A：$GLOBALS['k'] += ... 已写回全局表
-                } else if (try self.tryEmitUndefinedArrayRootWrite(target_node, result_reg)) {
+                } else if (try self.tryEmitUndefinedArrayRootWrite(target_node, result_reg, true)) {
                     // ★015：普通变量缺失根已建链并写回
                 } else {
                     const array_reg = try self.generateExpression(target_node.data.array_access.target);
@@ -6548,7 +6548,7 @@ pub const IRGenerator = struct {
                     .array_access => {
                         if (try self.tryEmitGlobalsElementWrite(target_node, result_reg)) {
                             // ★014-A：$GLOBALS['k'] += ... 已写回全局表
-                        } else if (try self.tryEmitUndefinedArrayRootWrite(target_node, result_reg)) {
+                        } else if (try self.tryEmitUndefinedArrayRootWrite(target_node, result_reg, true)) {
                             // ★015：普通变量缺失根已建链并写回
                         } else {
                             const array_reg = try self.generateExpression(target_node.data.array_access.target);
@@ -7339,7 +7339,7 @@ pub const IRGenerator = struct {
     ///   序列：读根（保持既有告警口径）→ `php_array_vivify`（null⇒[]，数组直通不分配）→
     ///   逐层 `array_ensure` → 写叶 → 自内向外回写 → 写回根变量（alloca store / global_set）。
     ///   返回 true 表示已发出写入（调用方不得再走通用 array_set）。
-    fn tryEmitUndefinedArrayRootWrite(self: *Self, target_node: *const Node, value_reg: Register) !bool {
+    fn tryEmitUndefinedArrayRootWrite(self: *Self, target_node: *const Node, value_reg: Register, is_inc_op: bool) !bool {
         if (target_node.tag != .array_access) return false;
 
         // ① 结构校验 + 定位根变量下标（不评估键表达式）。
@@ -7408,6 +7408,19 @@ pub const IRGenerator = struct {
             .args = viv_args,
             .return_type = .php_value,
         } }, .php_value);
+
+        // ④b ★告警顺序：false 根 `++/复合` ⇒ vivify 的 Deprecated 之后补发
+        //     `Undefined array key "<k>"`（读路径已对 false 静默，见 php_array_read_for_inc）。
+        if (is_inc_op and keys.items.len > 0) {
+            const fw_args = try self.allocator.alloc(Register, 2);
+            fw_args[0] = root_val;
+            fw_args[1] = keys.items[keys.items.len - 1];
+            _ = try self.emitWithResult(.{ .call = .{
+                .func_name = "php_false_inc_key_warn",
+                .args = fw_args,
+                .return_type = .php_value,
+            } }, .php_value);
+        }
 
         // ⑤ 逐层 ensure（追加到叶层；赋值到叶的父层）后写叶。
         var intermediates: std.ArrayListUnmanaged(Register) = .empty;
@@ -7616,7 +7629,7 @@ pub const IRGenerator = struct {
                     .array_access => {
                         if (try self.tryEmitGlobalsElementWrite(en, new_value)) {
                             // ★014-A：$GLOBALS['k'] 的 ++/-- 已写回全局表
-                        } else if (try self.tryEmitUndefinedArrayRootWrite(en, new_value)) {
+                        } else if (try self.tryEmitUndefinedArrayRootWrite(en, new_value, true)) {
                             // ★015：普通变量缺失根已建链并写回
                         } else {
                             // ★015-续3：字符串根 ⇒ 运行期类型卫兵（++/-- Error）
@@ -7766,7 +7779,7 @@ pub const IRGenerator = struct {
                 .array_access => {
                     if (try self.tryEmitGlobalsElementWrite(en, new_value)) {
                         // ★014-A：$GLOBALS['k'] 的 ++/-- 已写回全局表
-                    } else if (try self.tryEmitUndefinedArrayRootWrite(en, new_value)) {
+                    } else if (try self.tryEmitUndefinedArrayRootWrite(en, new_value, true)) {
                         // ★015：普通变量缺失根已建链并写回
                     } else {
                         // ★015-续3：字符串根 ⇒ 运行期类型卫兵（++/-- Error）

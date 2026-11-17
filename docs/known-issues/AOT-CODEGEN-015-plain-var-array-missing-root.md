@@ -210,9 +210,26 @@ PHP 8.5.8 真值：
 
 ### 8.4 剩余边界
 
-- `$x=false; $x['k']++`：AOT 为 `Warning` → `Deprecated`，PHP 为 `Deprecated` → `Warning`（内容一致，顺序不同；需给 vivify 增加「已告警」标记，成本/收益低）。
+- **`$x=false; $x['k']++` 告警顺序**：已修复（2026-11-17 续5，见 §8.5）。
 - 数字根卫兵仅对「字面量赋值标记」生效：经函数返回/动态来源的 int/float/true 根仍会先出现读告警再抛写 Error（PHP 只有 Error）。
 - 未定义根的第二次 `Undefined variable` 已消除（静默读根）；跨函数同名标记不接管（避免误抛）。
+
+### 8.5 续5：false 根告警顺序（2026-11-17）
+
+PHP 真值：`$x=false; $x['k']++` ⇒ `Deprecated: Automatic conversion of false to array is deprecated` **先**，`Warning: Undefined array key "k"` **后**。
+
+实现（不引入跨语句状态）：
+
+| 位置 | 行为 |
+|---|---|
+| `php_array_read_for_inc` | false 根 ⇒ **静默**返回 null（不再发 Undefined array key）；null 根保持原口径 |
+| `php_array_vivify` | false ⇒ 发 Deprecated + 新建数组（原有行为，时机=写回开头） |
+| `php_false_inc_key_warn`（新） | false 根 ⇒ 发 `Undefined array key "<k>"`；由写回在 vivify 之后调用 |
+| `tryEmitUndefinedArrayRootWrite` | 新增 `is_inc_op` 参数；`++/--` 与复合赋值的 4 个写回点传 `true`（在 vivify 后补发键告警），简单赋值传 `false` |
+
+验证：false 专项探针 6 形态（`inc_false` / `set_false` / `append_false` / `inc_null` / `inc_undef` / `loop_false`）与 PHP **逐行 NO_DIFF**；G21-h 增 `h.false_order`（断言 Deprecated 下标 < 键告警下标）⇒ G21 **49/49**；`zig build` / `zig build test` rc=0。
+
+剩余边界：动态来源（非字面量赋值）的 false 根不接管，告警序列退回现状（内容可能缺键告警）。
 
 
 

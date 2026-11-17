@@ -5014,6 +5014,8 @@ pub const NativeLinker = struct {
         .{ "php_scalar_array_op_error", bi(.{ .runtime_name = "php_scalar_array_op_error", .needs_allocator = true }) },
         // ★告警语义：null/false/未定义根的 `++/复合` 读口径（Undefined array key，无 Trying 告警）
         .{ "php_array_read_for_inc", bi(.{ .runtime_name = "php_array_read_for_inc", .needs_allocator = true }) },
+        // ★告警顺序：false 根 ++/复合的 Undefined array key 补发（vivify Deprecated 之后）
+        .{ "php_false_inc_key_warn", bi(.{ .runtime_name = "php_false_inc_key_warn", .needs_allocator = true }) },
         .{ "php_object_get_ref", bi(.{ .runtime_name = "php_object_get_ref", .needs_allocator = true }) },
         // ★批次十二（F-13b）：preg by-ref 数组下标的 copy-in 静默读（coalesce 语义，
         //   不存在 ⇒ null 不告警——PHP by-ref auto-vivify 不对未定义元素告警）。

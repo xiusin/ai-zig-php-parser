@@ -340,4 +340,25 @@ t("h.inc_null_key_warn", h_warn_count('Undefined array key "k"') >= 2);
 t("h.inc_undef_var_warn", h_warn_count('Undefined variable $hq') === 1);
 t("h.globals_missing", h_warn_count('Undefined global variable $h_missing_global') === 1);
 
+// ★告警顺序：false 根 ++ ⇒ Deprecated 在 Undefined array key 之前（PHP 8.5.8）
+function h_warn_index_of($needle) {
+    foreach ($GLOBALS['h_warns'] as $i => $m) {
+        if (strpos($m, $needle) !== false) {
+            return $i;
+        }
+    }
+    return -1;
+}
+$GLOBALS['h_warns'] = [];
+set_error_handler(function ($no, $str) {
+    $GLOBALS['h_warns'][] = $str;
+    return true;
+});
+$hf = false;
+$hf['k']++;
+restore_error_handler();
+$h_dep_i = h_warn_index_of("Automatic conversion of false to array");
+$h_key_i = h_warn_index_of('Undefined array key "k"');
+t("h.false_order", $h_dep_i >= 0 && $h_key_i > $h_dep_i);
+
 echo "G21 DONE\n";
