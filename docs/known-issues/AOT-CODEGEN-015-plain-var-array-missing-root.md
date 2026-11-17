@@ -313,6 +313,68 @@ DCE 命中「因告警保留」分支时累加；`OptimizationStats.print` 与 `
 
 **结论**：方案 A 落地完成；未改 `hasSideEffects` 本体（避免经内联器影响性能）。
 
+### 9.6 审计：其余「零副作用」标注是否承载可观测告警（2026-11-18）
+
+**范围**：`hasSideEffects` 全部判 `false` 的指令（optimizer.zig:3467-3516），逐个对照
+PHP 8.5.8 实测（`set_error_handler` 捕获）与 AOT 对拍。
+
+**审计矩阵**（「自身可观测」＝结果被丢弃时该指令本身是否发告警/可抛）：
+
+| 指令族 | IR 生成点 | 自身可观测 | 操作数读可告警 | 结论 |
+|---|---|---|---|---|
+| `add/sub/mul/div/mod/pow/neg/bit_*/shl/shr` | 有 | 可抛 TypeError / DivisionByZero | 是 | 已由 `isRaisableArithmetic` 覆盖（F-45） |
+| `eq/ne/lt/le/gt/ge/identical/not_identical/spaceship` | 有 | 否（比较不抛） | **是** | 自身无需白名单；操作数读需保留（见下） |
+| `and_/or_/xor_/not` | 有 | 否 | **是** | 同上 |
+| `const_*` / `const_missing` | 有 | 否（`initMissing` 内部哨兵） | 否 | 无需 |
+| `param/capture_get/arg_count/has_arg` | 有 | 否 | 否 | 无需 |
+| `cast` | 仅 optimizer 常量折叠生成 | 常量 cast 无告警 | 源码 cast 走 `call`（有副作用） | 无需 |
+| `move` | 有 | 否 | 否 | 无需 |
+| `type_check` | **无生成点** | 否 | 否 | 无需 |
+| `get_type` | 有 | 否 | 否 | 无需 |
+| `box/unbox` | box 有；unbox 无生成点 | 否（内部表示） | 否 | 无需 |
+| `phi/select/alloca/make_ref/nop` | 有 | 否 | 否 | 无需 |
+| `strlen/array_count` | **无生成点**（`strlen()`/`count()` 走 call） | — | — | 无需 |
+| `instanceof/implements_interface` | 有 | 否 | **是** | 自身无需；操作数读需保留 |
+| `global_get`（`no_warn=false`） | 有 | **是**（`Undefined variable $x`） | — | **需纳入（新发现）** |
+| `global_get_dynamic` | 有 | **是**（`Undefined global variable`） | — | 已纳入（§9.5） |
+| `load`（`func.var_names` 命中） | 有 | **是**（`Undefined variable $x`，lowering:24096） | — | **需纳入（新发现）** |
+| 常量读（裸常量标识符） | 走 `call`/`getGlobalVar`（内部 `php_undefined_constant`） | 可抛 Error | — | 天然有副作用，无需 |
+
+**新发现（P0 缺陷 A：DCE 删除普通变量未定义读）**
+
+- 触发形态：读的**结果被丢弃**（消费者是 `eq`/`not`/`instanceof` 等不抛指令），单轮 DCE 因
+  Phase 1 已把被删消费者的操作数标记 used 而侥幸保留；**多轮 DCE**（ReleaseFast `max_iterations=5`）
+  下一轮把读当死代码删除。
+- 实测（`audit_zero_side.php`，`--optimize=release-fast`）：PHP 输出 11 条 main 告警 + 7 条函数告警，
+  AOT 只剩 6 + 6；丢失 `$g_eq`/`$g_not`/`$g_inst`/`$g_cmp`/`$g_and`。ReleaseSmall 单轮下 main 正常。
+- 关键判据（PHP 实测）：`$x;` 纯裸读**不告警**（该语句在 IR 生成阶段即被丢弃，`f_stmt` 函数体为空），
+  而 `$x == 1;`/`!$x;`/`$x instanceof C;` 等**消费读**告警 ⇒ 白名单只保留「读指令」不会造成多告警。
+
+**新发现（P0 缺陷 B：mem2reg 提升消灭 defined 检查）**
+
+- 触发形态：条件赋值变量（`if (cond) $x = 1;`）的 alloca 被 mem2reg 提升 ⇒ `__def_` 检查随
+  alloca/load 消失 ⇒ 告警永久丢失（与 DCE 无关）。
+- 实测（`audit_cond.php`）：PHP 有 `$c1/$c2/$c3` 三条告警；AOT ReleaseSmall 仅 `$c1`；
+  `--aot-disable-pass=dce` 后仍缺 `$c2/$c3` ⇒ 首因在 mem2reg，DCE 为次因。
+- 伴随现象（`audit_licm.php`，ReleaseFast）：不可达分支赋值被折叠后，残留指令引用
+  **无定义的寄存器**（IR `eq reg_17`，reg 17 无 def），lowering 兜底 initNull ⇒ 静默丢告警。
+
+**修复方案（待裁决）**
+
+| 层 | 方案 | 影响面 | 成本 |
+|---|---|---|---|
+| DCE | `isObservableGlobalRead` → `isObservableUninitRead(func, inst)`：`.global_get && !no_warn`、`.global_get_dynamic`、`.load && func.var_names.contains(op.ptr.id)` | 只多保留「结果被丢弃的未定义读」，量小 | 低（~10 行 + 单测） |
+| mem2reg | `isPromotable` 增加「每条 load 点均被某 store 支配」判据；不满足则不提升（保留 alloca + `__def_`） | 条件赋值变量保留 home 槽，性能略降；参数 alloca 在 entry 有 store，不受影响 | 中（复用已有 dominators，需把判定挪到 def_blocks 收集之后） |
+| SCCP | 修复 mem2reg 后复测探针 3；若仍有悬挂引用，在折叠不可达赋值时保留读或注入 warn | 罕见路径 | 中 |
+
+**验证基线（当前）**：`audit_zero_side` / `audit_cond` / `audit_licm` 三探针 PHP↔AOT 对拍，
+AOT 侧缺陷读数如上；修复后要求逐行一致。
+
+**结论**：`constant`/`type_check`/`cast`/`strlen`/`array_count` 等 P1 提名项**均无需纳入白名单**
+（无生成点或天然走 call）；真正的缺口是 **`global_get`（no_warn=false）与 `load`（var_names 命中）**，
+且 mem2reg 是更前置的丢失路径。未落地代码，等待裁决。
+
+
 
 
 
