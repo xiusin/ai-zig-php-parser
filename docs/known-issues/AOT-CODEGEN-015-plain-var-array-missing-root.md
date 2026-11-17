@@ -231,5 +231,40 @@ PHP 真值：`$x=false; $x['k']++` ⇒ `Deprecated: Automatic conversion of fals
 
 剩余边界：动态来源（非字面量赋值）的 false 根不接管，告警序列退回现状（内容可能缺键告警）。
 
+---
+
+## 九、G21 编译耗时超时排查（2026-11-17）
+
+### 9.1 现象与测量
+
+| 探针 | 编译耗时（wall / user，负载 ~4.6） | 生成码 |
+|---|---|---|
+| 最小脚本（echo） | 15.7s / 14.1s | 44KB（1.3K 行） |
+| 旧 G21（a~g，44 断言） | 151s / 136.6s | 14.4MB（302K 行），`__main__` 291,737 行 |
+| h-only 独立探针 | 34.4s / 31.4s | — |
+| **当前 G21（a~h，49 断言）** | **420s / 377.4s** | **19.1MB（397K 行），`__main__` 385,610 行** |
+
+- h 组仅 52 行 PHP，却使 `__main__` 增 32%（+93,873 行），编译时间增 175%（超线性）。
+- 优化级别：生成码 >200KB ⇒ 编译器自动切 `ReleaseFast`（`native_linker.zig` 37323 启发式）；巨型单函数在 ReleaseFast 下 LLVM 优化超线性。
+
+### 9.2 根因
+
+h 组把 `set_error_handler(closure)` ×2、`try/catch`、`$GLOBALS[...]` 建链/RMW 直接写在**主作用域** ⇒ 全部内联进 `__main__`；同时每个 `hasException` 路由都复制一份 cleanup，主函数体膨胀到 385K 行。
+
+### 9.3 处置
+
+- h 组整体包进 `function h_group() { ... }`，`__main__` 只保留一次调用。
+- 结果：编译 **420s → 158s（-62%）**；G21 **49/49 PASS**，rc=0。
+- 附带修正：h 组 `$hg = $GLOBALS['h_missing_global'];` 的读取结果改为参与断言（`$hg === null`）。
+  原因：`global_get_dynamic` 在优化器中被判无副作用（`optimizer.zig` `hasSideEffects`），
+  未使用的局部读取会被 DCE ⇒ 告警丢失（主作用域因写全局保留，函数内未使用局部则被删）。
+
+### 9.4 已知边界与后续
+
+- **未使用的全局读告警可能被 DCE**：`global_get` / `global_get_dynamic` 均判无副作用；裸语句仅 `@expr;` 有 release 锚点（F-125-c）。把读告警当副作用会抑制 DCE/LICM，需性能评审后再定。
+- f/g 组的 `catch_msg(function(){...})` 仍在主作用域内联（旧版 main 已 291K 行）；若后续再遇编译耗时，可按同法把 f/g 组函数化。
+- 探针编写规范建议：**闭包 / try-catch / 大量 `$GLOBALS` 链式写应放入命名函数**，避免 `__main__` 巨型化。
+
+
 
 
