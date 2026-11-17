@@ -231,6 +231,8 @@ pub const PassConfig = struct {
 pub const OptimizationStats = struct {
     /// Number of dead instructions removed
     dead_instructions_removed: u32 = 0,
+    /// ★AOT-CODEGEN-015 §9.5：结果未使用但因「缺失告警不可丢」而保留的 `$GLOBALS[k]` 读指令数
+    dead_instructions_kept_for_warnings: u32 = 0,
     /// Number of dead blocks removed
     dead_blocks_removed: u32 = 0,
     /// Number of constants propagated
@@ -269,6 +271,7 @@ pub const OptimizationStats = struct {
     pub fn print(self: *const OptimizationStats, writer: anytype) !void {
         try writer.writeAll("Optimization Statistics:\n");
         try writer.print("  Dead instructions removed: {d}\n", .{self.dead_instructions_removed});
+        try writer.print("  Dead instructions kept for warnings: {d}\n", .{self.dead_instructions_kept_for_warnings});
         try writer.print("  Dead blocks removed: {d}\n", .{self.dead_blocks_removed});
         try writer.print("  Constants propagated: {d}\n", .{self.constants_propagated});
         try writer.print("  Functions inlined: {d}\n", .{self.functions_inlined});
@@ -2957,8 +2960,9 @@ pub const IROptimizer = struct {
                         //   就是抛 DivisionByZeroError，删掉等于把 PHP 的异常静默吞掉（乙型：只挡语句位，
                         //   不改 hasSideEffects 本体 ⇒ LICM(:996)/内联器(:4594)/CSE(:5278) 行为不动）
                         // ★AOT-CODEGEN-015 §9.5：全局读的「缺失告警」同理不可丢（裸读语句唯一作用）。
+                        const keep_for_warning = self.isObservableGlobalRead(inst);
                         if (!self.hasSideEffects(inst) and !self.isRaisableArithmetic(inst) and
-                            !self.isObservableGlobalRead(inst))
+                            !keep_for_warning)
                         {
                             // Remove dead instruction
                             _ = block.instructions.orderedRemove(i);
@@ -2967,6 +2971,9 @@ pub const IROptimizer = struct {
                             self.stats.dead_instructions_removed += 1;
                             changed = true;
                             continue;
+                        } else if (keep_for_warning) {
+                            // ★统计：结果未使用但因缺失告警保留（长期观测 DCE 与告警语义互动）
+                            self.stats.dead_instructions_kept_for_warnings += 1;
                         }
                     }
                 }
@@ -6507,15 +6514,18 @@ test "IROptimizer.getStats and resetStats" {
     defer optimizer.deinit();
 
     optimizer.stats.dead_instructions_removed = 10;
+    optimizer.stats.dead_instructions_kept_for_warnings = 3;
     optimizer.stats.constants_propagated = 5;
 
     const stats = optimizer.getStats();
     try std.testing.expectEqual(@as(u32, 10), stats.dead_instructions_removed);
+    try std.testing.expectEqual(@as(u32, 3), stats.dead_instructions_kept_for_warnings);
     try std.testing.expectEqual(@as(u32, 5), stats.constants_propagated);
 
     optimizer.resetStats();
     const reset_stats = optimizer.getStats();
     try std.testing.expectEqual(@as(u32, 0), reset_stats.dead_instructions_removed);
+    try std.testing.expectEqual(@as(u32, 0), reset_stats.dead_instructions_kept_for_warnings);
     try std.testing.expectEqual(@as(u32, 0), reset_stats.constants_propagated);
 }
 

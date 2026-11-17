@@ -1052,6 +1052,7 @@ pub const AOTCompiler = struct {
             const stats = optimizer.getStats();
             std.debug.print("  Optimization completed:\n", .{});
             std.debug.print("    - Dead instructions removed: {d}\n", .{stats.dead_instructions_removed});
+            std.debug.print("    - Dead instructions kept for warnings: {d}\n", .{stats.dead_instructions_kept_for_warnings});
             std.debug.print("    - Dead blocks removed: {d}\n", .{stats.dead_blocks_removed});
             std.debug.print("    - Constants propagated: {d}\n", .{stats.constants_propagated});
             std.debug.print("    - Functions inlined: {d}\n", .{stats.functions_inlined});
