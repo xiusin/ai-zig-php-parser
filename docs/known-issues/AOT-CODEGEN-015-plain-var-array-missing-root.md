@@ -274,7 +274,7 @@ h 组把 `set_error_handler(closure)` ×2、`try/catch`、`$GLOBALS[...]` 建链
 
 | 机制 | 现状 | 影响 |
 |---|---|---|
-| `hasSideEffects` | `global_get` / `global_get_dynamic` ⇒ **false** | DCE 删除未使用的全局读 ⇒ 告警丢失（h.globals_missing 在函数内实测失败；主作用域因写全局变量保留） |
+| `hasSideEffects` | `global_get` / `global_get_dynamic` ⇒ **false** | DCE 删除未使用的全局读 ⇒ 告警丢失（h.globals_missing 在函数内实测失败；主作用域因写全局变量保留）——**已由下方方案 A 在 DCE 判据兜底** |
 | LICM | `isLoopInvariant` 兜底 `areOperandsInvariant`，其 switch **无** `global_get*` 分支 ⇒ `else => false` | **不提升**全局读（与实测一致） |
 | CSE | `hashExpression` 无 `global_get*` 分支 ⇒ `return 0` | **不参与** CSE |
 | 内联器 | 使用 `hasSideEffects` 本体 | 若改本体将改变内联决策 |
@@ -292,15 +292,21 @@ h 组把 `set_error_handler(closure)` ×2、`try/catch`、`$GLOBALS[...]` 建链
 | B. `hasSideEffects = true` | ✅ | 不变 | 影响内联器决策 | 2 行 | 需性能评审，不推荐 |
 | C. 仅探针改用读取结果 | ❌ 未修根因 | — | 零 | 0 | 仅规避 |
 
-**方案 A 实施要点**（未落地，待确认）：
+**方案 A 已落地（2026-11-17）**：
 
-1. 新增 `isObservableGlobalRead(inst)`：`global_get` / `global_get_dynamic` ⇒ true（缺失时 `emitWarning`，可被 `set_error_handler` 捕获甚至抛异常）。
-2. DCE Phase 3 删除条件追加 `and !self.isObservableGlobalRead(inst)`；**不改** `hasSideEffects` 本体。
-3. 覆盖两种形态：`$x;` 裸读（Undefined variable）、`$GLOBALS['k'];`（Undefined global variable）。
-4. 回归：720 语料 `$GLOBALS` 出现 0 次、裸变量语句 0 条 ⇒ 预期零漂移；G21 增断言（函数内未使用全局读的告警保留）。
-5. 成本：编译期仅多保留 1 条指令；运行期零变化（读本就执行）。
+1. 新增 `isObservableGlobalRead(inst)`：仅 `global_get_dynamic` ⇒ true（`$GLOBALS[k]` 读缺失必发
+   `Undefined global variable $k`）。**不纳入 `global_get`**：实测 PHP 8.5.8 对普通裸变量读 `$x;`
+   **不告警**（无副作用），保持可 DCE 与 PHP 一致。
+2. DCE Phase 3 删除条件追加 `and !self.isObservableGlobalRead(inst)`；未改 `hasSideEffects` 本体。
+3. 验证：
+   - 小探针 `set_error_handler` + `$GLOBALS['no_x'];` + `$undef_y;` ⇒ PHP/AOT 输出**逐行一致**
+     （仅 `Undefined global variable $no_x`；`$undef_y;` 两版都不告警）。
+   - G21 增 `h.unused_global_read` 断言（函数内裸 `$GLOBALS[...]` 读告警保留）⇒ **50/50 PASS**，
+     编译 85s（+9s，含新增断言与机器负载）。
+   - `zig build` / `zig build test` rc=0。
+   - 720 语料 `$GLOBALS` 0 次、裸变量语句 0 条 ⇒ 零漂移（静态预判，未重跑全量）。
 
-**结论**：推荐方案 A；不推荐改 `hasSideEffects` 本体（会经内联器影响性能，需专门基准评审）。
+**结论**：方案 A 落地完成；未改 `hasSideEffects` 本体（避免经内联器影响性能）。
 
 
 

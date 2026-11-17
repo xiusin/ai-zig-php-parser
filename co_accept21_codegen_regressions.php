@@ -335,12 +335,15 @@ function h_group() {
     $hn['k']++;
     $hq['k']++;
     $hg = $GLOBALS['h_missing_global'];
+    h_unused_global_read();
     restore_error_handler();
 
     t("h.inc_int_no_read_warn", h_warn_count("Trying to access array offset on int") === 0);
     t("h.inc_null_key_warn", h_warn_count('Undefined array key "k"') >= 2);
     t("h.inc_undef_var_warn", h_warn_count('Undefined variable $hq') === 1);
     t("h.globals_missing", h_warn_count('Undefined global variable $h_missing_global') === 1 && $hg === null);
+    // ★AOT-CODEGEN-015 §9.5：裸全局读的告警不可被 DCE 丢弃（语句唯一作用）
+    t("h.unused_global_read", h_warn_count('Undefined global variable $h_unused_missing') === 1);
 
     // ★告警顺序：false 根 ++ ⇒ Deprecated 在 Undefined array key 之前（PHP 8.5.8）
     $GLOBALS['h_warns'] = [];
@@ -354,6 +357,11 @@ function h_group() {
     $h_dep_i = h_warn_index_of("Automatic conversion of false to array");
     $h_key_i = h_warn_index_of('Undefined array key "k"');
     t("h.false_order", $h_dep_i >= 0 && $h_key_i > $h_dep_i);
+}
+
+// ★AOT-CODEGEN-015 §9.5：裸全局读（结果未使用）——缺失告警不可被 DCE 丢弃。
+function h_unused_global_read() {
+    $GLOBALS['h_unused_missing'];
 }
 
 function h_warn_count($needle) {

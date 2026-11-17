@@ -2956,7 +2956,10 @@ pub const IROptimizer = struct {
                         // ★F-45：可抛出算术指令即使结果被丢弃也不删——语句位 `$a / 0;` 的**唯一作用**
                         //   就是抛 DivisionByZeroError，删掉等于把 PHP 的异常静默吞掉（乙型：只挡语句位，
                         //   不改 hasSideEffects 本体 ⇒ LICM(:996)/内联器(:4594)/CSE(:5278) 行为不动）
-                        if (!self.hasSideEffects(inst) and !self.isRaisableArithmetic(inst)) {
+                        // ★AOT-CODEGEN-015 §9.5：全局读的「缺失告警」同理不可丢（裸读语句唯一作用）。
+                        if (!self.hasSideEffects(inst) and !self.isRaisableArithmetic(inst) and
+                            !self.isObservableGlobalRead(inst))
+                        {
                             // Remove dead instruction
                             _ = block.instructions.orderedRemove(i);
                             inst.deinit(self.allocator);
@@ -3439,6 +3442,18 @@ pub const IROptimizer = struct {
             .bit_and, .bit_or, .bit_xor, .shl, .shr, .bit_not => true,
             else => false,
         };
+    }
+
+    /// ★AOT-CODEGEN-015 §9.5：`$GLOBALS[k]` 读在缺失时必发 `Warning`（`Undefined global
+    ///   variable $k`，可被 `set_error_handler` 捕获甚至抛异常）⇒ 语句位裸读
+    ///   （`$GLOBALS['k'];`）**不可 DCE**。只在删除判据上放宽（与 F-45 同款），
+    ///   不改 `hasSideEffects` 本体：LICM 兜底 `areOperandsInvariant` 无该分支不提升、
+    ///   CSE `hashExpression` 无该分支不参与、内联器决策不动（见工单 §9.5）。
+    ///   注意：普通变量裸读 `$x;` 走 `global_get`——PHP 8.5.8 实测**不告警**（无副作用），
+    ///   故仍允许 DCE（与 PHP 行为一致），不纳入本判据。
+    fn isObservableGlobalRead(self: *const Self, inst: *const Instruction) bool {
+        _ = self;
+        return inst.op == .global_get_dynamic;
     }
 
     /// Check if an instruction has side effects
