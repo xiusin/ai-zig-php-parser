@@ -359,20 +359,28 @@ PHP 8.5.8 实测（`set_error_handler` 捕获）与 AOT 对拍。
 - 伴随现象（`audit_licm.php`，ReleaseFast）：不可达分支赋值被折叠后，残留指令引用
   **无定义的寄存器**（IR `eq reg_17`，reg 17 无 def），lowering 兜底 initNull ⇒ 静默丢告警。
 
-**修复方案（待裁决）**
+**修复方案（P0 两项已落地，2026-11-18）**
 
 | 层 | 方案 | 影响面 | 成本 |
 |---|---|---|---|
-| DCE | `isObservableGlobalRead` → `isObservableUninitRead(func, inst)`：`.global_get && !no_warn`、`.global_get_dynamic`、`.load && func.var_names.contains(op.ptr.id)` | 只多保留「结果被丢弃的未定义读」，量小 | 低（~10 行 + 单测） |
-| mem2reg | `isPromotable` 增加「每条 load 点均被某 store 支配」判据；不满足则不提升（保留 alloca + `__def_`） | 条件赋值变量保留 home 槽，性能略降；参数 alloca 在 entry 有 store，不受影响 | 中（复用已有 dominators，需把判定挪到 def_blocks 收集之后） |
-| SCCP | 修复 mem2reg 后复测探针 3；若仍有悬挂引用，在折叠不可达赋值时保留读或注入 warn | 罕见路径 | 中 |
+| DCE | `isObservableGlobalRead` → `isObservableUninitRead(func, inst)`：`.global_get && !no_warn`、`.global_get_dynamic`、`.load && func.var_names.contains(op.ptr.id)` | 只多保留「结果被丢弃的未初始化读」，量小 | 低（~10 行 + 单测） |
+| IR 生成 | `generateStatement` 新增 `.variable => {}`：纯裸读语句 `$x;` 不生成读指令（PHP 实测静默），避免白名单保留策略造成多告警 | 仅豁免「直接是变量节点」的语句；`$GLOBALS[k];`、`$$x;`、`$x == 1;` 不豁免 | 低（4 行） |
+| mem2reg | 提升前对 `func.var_names` 命中的 alloca 做前向 must-defined 数据流分析（IN=前驱 OUT 交集，entry 未定义；块内按指令序判定 load），存在可能未定义的 load ⇒ 不提升 | 条件赋值变量保留 home 槽；参数 alloca 在 entry 有 store ⇒ 不受影响；非 PHP 变量不做检查，原提升力度不变 | 中（~80 行，复用既有块结构） |
 
-**验证基线（当前）**：`audit_zero_side` / `audit_cond` / `audit_licm` 三探针 PHP↔AOT 对拍，
-AOT 侧缺陷读数如上；修复后要求逐行一致。
+**落地验证（2026-11-18）**：
+
+- 探针 1（零副作用消费读，ReleaseSmall / ReleaseFast）：PHP ↔ AOT **逐行一致**
+  （11 条 main + 7 条函数告警全保留；裸读 `$g_stmt;`/`$l_stmt;` 不多告警）。
+- 探针 2（条件赋值后读）：PHP ↔ AOT 逐行一致（`$c1/$c2/$c3` 三条告警齐全）。
+- 探针 3（循环内未定义读，ReleaseFast）：3/3 条告警一致（无悬挂引用）。
+- 探针 4（`@$x;` / `global $g;` / `static $s;` / `$GLOBALS[k];`）：逐行一致。
+- G21：**50/50 PASS**；`zig build` / `zig build test` rc=0（新增 2 个单测：
+  `isObservableUninitRead` 判据、mem2reg 保留可能未定义变量 alloca）。
 
 **结论**：`constant`/`type_check`/`cast`/`strlen`/`array_count` 等 P1 提名项**均无需纳入白名单**
 （无生成点或天然走 call）；真正的缺口是 **`global_get`（no_warn=false）与 `load`（var_names 命中）**，
-且 mem2reg 是更前置的丢失路径。未落地代码，等待裁决。
+且 mem2reg 是更前置的丢失路径 —— 三者已按 P0 落地修复。
+
 
 
 
