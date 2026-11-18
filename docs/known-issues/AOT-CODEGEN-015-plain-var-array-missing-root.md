@@ -379,9 +379,9 @@ PHP 8.5.8 实测（`set_error_handler` 捕获）与 AOT 对拍。
 | 内联器 | `inlineFunction` 克隆后按 `reg_map` 迁移 `callee.var_names` → `caller.var_names` | 内联副本的 `__def_`/DCE 判据恢复；只增名字映射条目 | 低（~10 行） |
 
 **回归固化（`7d033ce`）**：新增 `co_accept25~28_uninit_read_*.php` 四枚探针与
-`scripts/run_uninit_read_regressions.sh`（四枚探针 × release-small/release-fast 双档
-PHP↔AOT 逐行 diff + G21 rc/断言校验；退出码 0/1/2；`--only`/`--skip-g21`/`--keep`）。
-首次运行即捕获缺陷 C，修复后 **9/9 PASS**。
+`scripts/run_uninit_read_regressions.sh`（四枚探针 × **release-small / release-safe /
+release-fast** 三档 PHP↔AOT 逐行 diff + G21 rc/断言校验；退出码 0/1/2；
+`--only`/`--skip-g21`/`--keep`）。首次运行即捕获缺陷 C，修复后 **13/13 PASS**。
 
 **落地验证（2026-11-18）**：
 

@@ -8,8 +8,9 @@
 #   co_accept28_uninit_read_bare_forms   裸读变体（@ / global / static / $GLOBALS）
 #
 # 断言方式：
-#   1. 四枚探针分别以 **release-small**（单轮 DCE）与 **release-fast**（多轮 DCE）
-#      编译运行，与 PHP 解释器输出**逐行 diff**（WARN 行数/顺序/文案全等）。
+#   1. 四枚探针分别以 **release-small**（单轮 DCE）、**release-safe**（mem2reg+内联+LICM，
+#      3 轮迭代）与 **release-fast**（5 轮迭代 + 全部高级 pass）编译运行，
+#      与 PHP 解释器输出**逐行 diff**（WARN 行数/顺序/文案全等）。
 #   2. co_accept21_codegen_regressions（G21）依赖本仓协程 API，PHP 解释器不可直跑：
 #      编译 + 运行，要求 rc=0 且输出无 `^FAIL` 断言行。
 #
@@ -78,7 +79,7 @@ PROBES=(
     "co_accept27_uninit_read_loop.php"
     "co_accept28_uninit_read_bare_forms.php"
 )
-OPTS=("release-small" "release-fast")
+OPTS=("release-small" "release-safe" "release-fast")
 
 pass=0
 fail=0
@@ -144,8 +145,12 @@ for f in "${PROBES[@]}"; do
     fi
 
     for opt in "${OPTS[@]}"; do
-        opt_tag="rs"
-        [ "$opt" = "release-fast" ] && opt_tag="rf"
+        case "$opt" in
+            release-small) opt_tag="rs" ;;
+            release-safe) opt_tag="safe" ;;
+            release-fast) opt_tag="rf" ;;
+            *) opt_tag="$opt" ;;
+        esac
         bin="$WORK/bin/aot_compile_${name}_${opt_tag}"
         clog="$WORK/logs/compile_${name}_${opt_tag}.log"
         alog="$WORK/logs/aot_${name}_${opt_tag}.log"

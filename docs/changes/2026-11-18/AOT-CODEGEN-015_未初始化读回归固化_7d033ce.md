@@ -14,11 +14,11 @@
   - `co_accept26_uninit_read_conditional.php`（条件赋值 `__def_` 语义）
   - `co_accept27_uninit_read_loop.php`（循环内每轮告警）
   - `co_accept28_uninit_read_bare_forms.php`（`@` / `global` / `static` / `$GLOBALS` 边界）
-- `scripts/run_uninit_read_regressions.sh`：四枚探针 × **release-small / release-fast** 双档
-  编译运行，与 PHP 解释器输出**逐行 diff**；G21 走 rc + `^FAIL` 断言同口径校验。
+- `scripts/run_uninit_read_regressions.sh`：四枚探针 × **release-small / release-safe /
+  release-fast** 三档编译运行，与 PHP 解释器输出**逐行 diff**；G21 走 rc + `^FAIL` 断言同口径校验。
 - **脚本首次运行即捕获新缺陷**：`f_cond()` 经 CFG 清理变单块后被内联，内联器未迁移
   `var_names` ⇒ ReleaseFast 下丢 `$c2` 告警。已在 `inlineFunction` 中按 `reg_map` 迁移修复。
-- 最终：回归脚本 **9/9 PASS**；`zig build` / `zig build test` rc=0。
+- 最终：回归脚本 **13/13 PASS**（四探针 × 三档 + G21）；`zig build` / `zig build test` rc=0。
 
 ## 2. 影响范围
 
@@ -29,7 +29,7 @@
 | 内联器 | 行为增强 | 仅新增 `var_names` 条目；不改变克隆/替换逻辑 |
 | 运行期性能 | 零影响 | 测试资产 + 名字映射（编译期） |
 | 生成码 | 内联副本恢复 `__def_` 检查 | 与 PHP 告警语义对齐 |
-| 编译耗时 | 脚本约 3~4 分钟 | G21 单枚占 ~90s，其余 8 档合计 ~2 分钟 |
+| 编译耗时 | 脚本约 4~5 分钟 | G21 单枚占 ~90s；12 档探针编译合计 ~2 分钟（三档：small/safe/fast） |
 
 ## 3. 核心变更
 
@@ -39,7 +39,7 @@
 | `co_accept26_uninit_read_conditional.php` | `if (cond) $x = 1; $x == 2;`（$c1/$c2/$c3）+ `$$name` 动态读 |
 | `co_accept27_uninit_read_loop.php` | 3 次迭代的未定义读（3 条告警）+ 0 次迭代（0 条告警） |
 | `co_accept28_uninit_read_bare_forms.php` | `$x;` / `@$x;` / `global $g;` / `static $s;` / `$GLOBALS['k'];` |
-| `scripts/run_uninit_read_regressions.sh` | 双档 diff、失败片段输出、`--only`/`--skip-g21`/`--keep`、退出码 0/1/2 |
+| `scripts/run_uninit_read_regressions.sh` | 三档 diff（small=单轮 DCE / safe=mem2reg+内联+LICM 3 轮 / fast=5 轮全 pass）、失败片段输出、`--only`/`--skip-g21`/`--keep`、退出码 0/1/2 |
 | `src/aot/optimizer.zig` | `inlineFunction` 迁移 `callee.var_names` → `caller.var_names`（按 `reg_map`） |
 
 ## 4. 可视化概览（Code & Logic Map）
@@ -52,7 +52,7 @@ flowchart TB
     B --> C["mktemp temp_dir + trap 清理"]
     C --> D["for 探针 in accept25~28"]
     D --> E["php 跑 golden（须含 DONE）"]
-    E --> F["for opt in release-small, release-fast"]
+    E --> F["for opt in release-small, release-safe, release-fast"]
     F --> G["php-interpreter --compile --optimize=opt"]
     G --> H["运行产物 (timeout 10s)"]
     H --> I{"diff golden vs aot"}
@@ -97,16 +97,15 @@ sequenceDiagram
 - **是否破坏式变更**：否。新增测试资产；内联器只增映射条目。
 - **风险点**：
   1. 回归脚本依赖 `php`（8.x）与 `zig` 在 PATH，缺失时退出码 2（环境缺失，不误报失败）。
-  2. G21 编译 ~90s、RF 档编译数秒；脚本总时长 3~4 分钟，纳入本地门禁需评估频率。
-  3. 双档 diff 对输出中的路径/时间差异敏感 —— 探针刻意不输出时间戳与路径。
-- **复测路径**：`scripts/run_uninit_read_regressions.sh`（全绿 9/9）；单探针用 `--only accept26`。
+  2. G21 编译 ~90s、其余 12 档合计 ~2 分钟；脚本总时长 4~5 分钟，纳入本地门禁需评估频率。
+  3. 三档 diff 对输出中的路径/时间差异敏感 —— 探针刻意不输出时间戳与路径。
+- **复测路径**：`scripts/run_uninit_read_regressions.sh`（全绿 13/13）；单探针用 `--only accept26`。
 
 ## 7. 遗留问题 / 潜在问题
 
 | 级别 | 问题 | 说明 |
 |---|---|---|
 | P2 | 脚本未接入 CI/Makefile | 目前手动执行；可挂到 `Makefile test` 或发布前检查清单 |
-| P2 | 仅覆盖 release-small/fast | release-safe（mem2reg+内联）由单测 `test_control_flow_ir` 兜底，未做 PHP diff |
 | P2 | 内联迁移未加单测 | 现有回归脚本覆盖，但缺少不依赖 AOT 编译的快速单测 |
 
 ## 8. 后续开发/优化建议
