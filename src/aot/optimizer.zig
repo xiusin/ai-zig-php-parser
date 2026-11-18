@@ -5146,6 +5146,16 @@ pub const IROptimizer = struct {
             }
         }
 
+        // ★AOT-CODEGEN-015 §9.6：迁移 PHP 变量名映射（alloca reg → 变量名）。
+        //   内联副本的 alloca/load 若不带名字：lowering 不生成 `__def_` 检查、
+        //   DCE 也不会把它当「未初始化读」保留 ⇒ 条件赋值变量的告警丢失
+        //   （实测：f_cond 经 CFG 清理变单块后被内联，$c2 告警在 ReleaseFast 下消失）。
+        var vn_it = callee.var_names.iterator();
+        while (vn_it.next()) |entry| {
+            const mapped = reg_map.get(entry.key_ptr.*) orelse continue;
+            try caller.var_names.put(caller.allocator, mapped, entry.value_ptr.*);
+        }
+
         // Replace the call instruction with inlined instructions
         if (inlined_instructions.items.len > 0) {
             // Remove the call instruction
