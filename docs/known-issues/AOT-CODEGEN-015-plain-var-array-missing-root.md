@@ -359,13 +359,29 @@ PHP 8.5.8 实测（`set_error_handler` 捕获）与 AOT 对拍。
 - 伴随现象（`audit_licm.php`，ReleaseFast）：不可达分支赋值被折叠后，残留指令引用
   **无定义的寄存器**（IR `eq reg_17`，reg 17 无 def），lowering 兜底 initNull ⇒ 静默丢告警。
 
-**修复方案（P0 两项已落地，2026-11-18）**
+**新发现（P0 缺陷 C：内联器未迁移 PHP 变量名映射，回归脚本捕获）**
+
+- 触发形态：函数经 CFG 清理（不可达 if 块删除）变**单块**后被内联；`inlineFunction` 克隆指令
+  但未迁移 `callee.var_names` ⇒ 内联副本的 alloca/load 无名 ⇒ lowering 不生成 `__def_`、
+  DCE 也不按「未初始化读」保留 ⇒ 告警丢失。
+- 实测：`co_accept26` 的 `f_cond()` 在 `--optimize=release-fast` 下丢 `$c2` 告警
+  （release-small 正常）；逐 pass 禁用以 `--aot-disable-pass=inline`/`mem2reg`/`cfg` 均恢复，
+  最终定位为 inline 后 `var_names` 缺失。修复：克隆后按 `reg_map` 把 `callee.var_names`
+  迁移进 `caller.var_names`。
+
+**修复方案（P0 已落地，2026-11-18）**
 
 | 层 | 方案 | 影响面 | 成本 |
 |---|---|---|---|
 | DCE | `isObservableGlobalRead` → `isObservableUninitRead(func, inst)`：`.global_get && !no_warn`、`.global_get_dynamic`、`.load && func.var_names.contains(op.ptr.id)` | 只多保留「结果被丢弃的未初始化读」，量小 | 低（~10 行 + 单测） |
 | IR 生成 | `generateStatement` 新增 `.variable => {}`：纯裸读语句 `$x;` 不生成读指令（PHP 实测静默），避免白名单保留策略造成多告警 | 仅豁免「直接是变量节点」的语句；`$GLOBALS[k];`、`$$x;`、`$x == 1;` 不豁免 | 低（4 行） |
 | mem2reg | 提升前对 `func.var_names` 命中的 alloca 做前向 must-defined 数据流分析（IN=前驱 OUT 交集，entry 未定义；块内按指令序判定 load），存在可能未定义的 load ⇒ 不提升 | 条件赋值变量保留 home 槽；参数 alloca 在 entry 有 store ⇒ 不受影响；非 PHP 变量不做检查，原提升力度不变 | 中（~80 行，复用既有块结构） |
+| 内联器 | `inlineFunction` 克隆后按 `reg_map` 迁移 `callee.var_names` → `caller.var_names` | 内联副本的 `__def_`/DCE 判据恢复；只增名字映射条目 | 低（~10 行） |
+
+**回归固化（`7d033ce`）**：新增 `co_accept25~28_uninit_read_*.php` 四枚探针与
+`scripts/run_uninit_read_regressions.sh`（四枚探针 × release-small/release-fast 双档
+PHP↔AOT 逐行 diff + G21 rc/断言校验；退出码 0/1/2；`--only`/`--skip-g21`/`--keep`）。
+首次运行即捕获缺陷 C，修复后 **9/9 PASS**。
 
 **落地验证（2026-11-18）**：
 
