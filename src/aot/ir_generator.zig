@@ -1101,6 +1101,12 @@ pub const IRGenerator = struct {
                     _ = try self.generateExpression(expr_idx);
                 }
             },
+            // ★AOT-CODEGEN-015 §9.6：纯变量裸读语句 `$x;` 在 PHP 侧**不告警**、无副作用
+            //   （实测 PHP 8.5.8：`$x;` 静默，而 `$x == 1;` / `!$x;` / `$x instanceof C;`
+            //   会发 Undefined variable）。这里不生成读指令，使 DCE 的「未初始化读不可删」
+            //   保留策略只作用于**消费读**，避免裸读语句多出告警。
+            //   注意：`$GLOBALS['k'];`（array_access）、`$$x;`（variable_variable）不豁免。
+            .variable => {},
             // ★F-125-c：裸 `@expr;` 语句——PHP 会**求值**（未定义变量会调 set_error_handler，
             //   只是标准流被抑制）；而本优化器把 `.global_get` 判为无副作用（optimizer.zig
             //   `hasSideEffects: .global_get => false`）⇒ 结果未使用即整条 DCE。

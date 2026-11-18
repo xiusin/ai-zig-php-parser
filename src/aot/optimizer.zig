@@ -231,7 +231,9 @@ pub const PassConfig = struct {
 pub const OptimizationStats = struct {
     /// Number of dead instructions removed
     dead_instructions_removed: u32 = 0,
-    /// ★AOT-CODEGEN-015 §9.5：结果未使用但因「缺失告警不可丢」而保留的 `$GLOBALS[k]` 读指令数
+    /// ★AOT-CODEGEN-015 §9.5/§9.6：结果未使用但因「未初始化读告警不可丢」而保留的
+    ///   读指令命中次数（`global_get` / `global_get_dynamic` / PHP 变量 `load`）。
+    ///   口径：跨优化轮次累计（同一指令每轮命中各计一次；ReleaseSmall 单轮时即指令数）。
     dead_instructions_kept_for_warnings: u32 = 0,
     /// Number of dead blocks removed
     dead_blocks_removed: u32 = 0,
@@ -1993,6 +1995,29 @@ pub const IROptimizer = struct {
             }
         }
 
+        // 3.5 过滤「可能未初始化读」的 alloca（★AOT-CODEGEN-015 §9.6）：
+        //   mem2reg 提升会连带消灭 lowering 的 `__def_{reg}` 检查 ⇒ 条件赋值变量在未定义时
+        //   静默丢 `Undefined variable` 告警。对 `func.var_names` 命中的 PHP 变量做
+        //   must-defined 分析：只要存在一条 load 可能读到未定义值，就保留 home 槽
+        //   （alloca + load），由内存与 __def_ 承载告警语义。
+        //   参数 alloca 在 entry 有 param→store，进入时即已定义 ⇒ 不受影响；
+        //   非 PHP 变量（临时槽）不做该检查，保持原提升力度。
+        {
+            var promotable_count: usize = 0;
+            for (promotable_allocas.items) |alloca| {
+                const alloca_reg = alloca.result.?.id;
+                if (func.var_names.contains(alloca_reg)) {
+                    if (!try self.allocaLoadsAlwaysDefined(func, alloca_reg)) {
+                        _ = reg_to_alloca.remove(alloca_reg);
+                        continue;
+                    }
+                }
+                promotable_allocas.items[promotable_count] = alloca;
+                promotable_count += 1;
+            }
+            promotable_allocas.shrinkRetainingCapacity(promotable_count);
+        }
+
         // 4. Insert Phi Nodes
         // Map: Block -> Map: Alloca -> PhiInstruction
         // We need this to quickly find the phi node for a variable in a block during renaming
@@ -2356,6 +2381,80 @@ pub const IROptimizer = struct {
                 if (!gop.found_existing) try stack.append(self.allocator, succ);
             }
         }
+    }
+
+    /// ★AOT-CODEGEN-015 §9.6：PHP 变量的 alloca 是否「每条 load 都必然读到已定义值」。
+    ///   做前向 must-defined 数据流分析（块级入/出状态 + 块内按指令序扫描）：
+    ///     IN[b]  = 所有前驱 OUT 的交集（entry 为未定义）
+    ///     OUT[b] = 块内最后一次 store 之后的状态
+    ///   收敛后任何一条 load 处于「未定义」状态 ⇒ 返回 false（不可提升）。
+    ///   与「单个 store 支配」相比，本分析能正确放行 if/else 双分支赋值（合流处必然已定义），
+    ///   只拦截真实可能未初始化的读（`if (cond) $x = 1; $x == 2;`）。
+    fn allocaLoadsAlwaysDefined(
+        self: *Self,
+        func: *const Function,
+        alloca_reg: u32,
+    ) !bool {
+        const n = func.blocks.items.len;
+        if (n == 0) return true;
+
+        var in_def = try self.allocator.alloc(bool, n);
+        defer self.allocator.free(in_def);
+        var out_def = try self.allocator.alloc(bool, n);
+        defer self.allocator.free(out_def);
+        // 初值取 true（top）以保证不动点从上方收敛；entry 每轮强制 false
+        @memset(in_def, true);
+        @memset(out_def, true);
+
+        const entry = func.blocks.items[0];
+        var changed = true;
+        while (changed) {
+            changed = false;
+            for (func.blocks.items) |block| {
+                var in_val: bool = true;
+                if (block == entry) {
+                    in_val = false; // 进入函数时 PHP 变量未定义（参数由 param→store 在块内定义）
+                } else if (block.predecessors.items.len == 0) {
+                    in_val = false; // 不可达块：保守视为未定义
+                } else {
+                    for (block.predecessors.items) |pred| {
+                        if (!out_def[pred.index]) {
+                            in_val = false;
+                            break;
+                        }
+                    }
+                }
+
+                var out_val = in_val;
+                for (block.instructions.items) |inst| {
+                    if (inst.op == .store and inst.op.store.ptr.id == alloca_reg) {
+                        out_val = true;
+                    }
+                }
+
+                if (in_def[block.index] != in_val) {
+                    in_def[block.index] = in_val;
+                    changed = true;
+                }
+                if (out_def[block.index] != out_val) {
+                    out_def[block.index] = out_val;
+                    changed = true;
+                }
+            }
+        }
+
+        // 不动点后用块内指令序做最终 load 判定
+        for (func.blocks.items) |block| {
+            var cur = in_def[block.index];
+            for (block.instructions.items) |inst| {
+                if (inst.op == .load and inst.op.load.ptr.id == alloca_reg) {
+                    if (!cur) return false;
+                } else if (inst.op == .store and inst.op.store.ptr.id == alloca_reg) {
+                    cur = true;
+                }
+            }
+        }
+        return true;
     }
 
     /// Check if alloca is promotable
@@ -2959,8 +3058,8 @@ pub const IROptimizer = struct {
                         // ★F-45：可抛出算术指令即使结果被丢弃也不删——语句位 `$a / 0;` 的**唯一作用**
                         //   就是抛 DivisionByZeroError，删掉等于把 PHP 的异常静默吞掉（乙型：只挡语句位，
                         //   不改 hasSideEffects 本体 ⇒ LICM(:996)/内联器(:4594)/CSE(:5278) 行为不动）
-                        // ★AOT-CODEGEN-015 §9.5：全局读的「缺失告警」同理不可丢（裸读语句唯一作用）。
-                        const keep_for_warning = self.isObservableGlobalRead(inst);
+                        // ★AOT-CODEGEN-015 §9.5/§9.6：未初始化读的告警不可丢（语句位消费读唯一作用）。
+                        const keep_for_warning = self.isObservableUninitRead(func, inst);
                         if (!self.hasSideEffects(inst) and !self.isRaisableArithmetic(inst) and
                             !keep_for_warning)
                         {
@@ -3451,16 +3550,28 @@ pub const IROptimizer = struct {
         };
     }
 
-    /// ★AOT-CODEGEN-015 §9.5：`$GLOBALS[k]` 读在缺失时必发 `Warning`（`Undefined global
-    ///   variable $k`，可被 `set_error_handler` 捕获甚至抛异常）⇒ 语句位裸读
-    ///   （`$GLOBALS['k'];`）**不可 DCE**。只在删除判据上放宽（与 F-45 同款），
-    ///   不改 `hasSideEffects` 本体：LICM 兜底 `areOperandsInvariant` 无该分支不提升、
-    ///   CSE `hashExpression` 无该分支不参与、内联器决策不动（见工单 §9.5）。
-    ///   注意：普通变量裸读 `$x;` 走 `global_get`——PHP 8.5.8 实测**不告警**（无副作用），
-    ///   故仍允许 DCE（与 PHP 行为一致），不纳入本判据。
-    fn isObservableGlobalRead(self: *const Self, inst: *const Instruction) bool {
+    /// ★AOT-CODEGEN-015 §9.5 / §9.6：结果被丢弃也**不可删**的「未初始化读」。
+    ///   这些指令在 PHP 侧会发 `Warning: Undefined variable $x` / `Undefined global
+    ///   variable $x`（可被 `set_error_handler` 捕获甚至抛异常），删掉等于静默吞告警：
+    ///   - `global_get`（`no_warn=false`）：顶层/全局/函数内未声明变量读，lowering 走
+    ///     `getGlobalVar`（缺失即告警）。
+    ///   - `global_get_dynamic`：`$GLOBALS[k]` / `$$name` 读（§9.5 方案 A）。
+    ///   - `load`（`func.var_names` 命中）：PHP 局部变量 alloca 读，lowering 按 `__def_`
+    ///     标记发告警（native_linker 的 `current_var_name_map` 同源，判据精确对应）。
+    ///   纯裸读语句 `$x;` 由 IR 生成阶段直接豁免（generateStatement 的 `.variable` 分支
+    ///   不生成读指令，PHP 侧同样静默），故保留本集合**不会**造成多余告警；
+    ///   `$x == 1;` / `!$x;` / `$x instanceof C;` 等消费读 PHP 会告警。
+    ///   只在删除判据上放宽（与 F-45 同款），不改 `hasSideEffects` 本体：LICM 兜底
+    ///   `areOperandsInvariant` 无 global_get 分支不提升、CSE `hashExpression` 不参与、
+    ///   内联器决策不动（见工单 §9.5）。
+    fn isObservableUninitRead(self: *const Self, func: *const Function, inst: *const Instruction) bool {
         _ = self;
-        return inst.op == .global_get_dynamic;
+        return switch (inst.op) {
+            .global_get => |op| !op.no_warn,
+            .global_get_dynamic => true,
+            .load => |op| func.var_names.contains(op.ptr.id),
+            else => false,
+        };
     }
 
     /// Check if an instruction has side effects
@@ -6437,6 +6548,48 @@ test "OptimizeLevel.getPassConfig" {
     try std.testing.expect(fast_config.constant_propagation);
     try std.testing.expect(fast_config.function_inlining);
     try std.testing.expect(fast_config.type_specialization);
+}
+
+test "IROptimizer.isObservableUninitRead - 未初始化读判据" {
+    const allocator = std.testing.allocator;
+    var optimizer = IROptimizer.init(allocator, .aggressive, null);
+    defer optimizer.deinit();
+
+    var func = Function.init(allocator, "f");
+    defer func.deinit();
+
+    const alloca_reg = func.newRegister(.php_value);
+    try func.var_names.put(allocator, alloca_reg.id, "x");
+
+    // global_get（no_warn=false）⇒ 缺失时 getGlobalVar 告警，必须保留
+    var inst = Instruction{
+        .result = null,
+        .op = .{ .global_get = .{ .name = "g" } },
+        .location = .{},
+    };
+    try std.testing.expect(optimizer.isObservableUninitRead(&func, &inst));
+
+    // global_get(no_warn=true) ⇒ 合并/短路上下文静默，可删
+    inst.op = .{ .global_get = .{ .name = "g", .no_warn = true } };
+    try std.testing.expect(!optimizer.isObservableUninitRead(&func, &inst));
+
+    // load（var_names 命中）⇒ lowering 按 __def_ 告警，必须保留
+    inst.op = .{ .load = .{ .ptr = alloca_reg, .type_ = .php_value } };
+    try std.testing.expect(optimizer.isObservableUninitRead(&func, &inst));
+
+    // 同一 load 在未登记变量名的函数中 ⇒ 无告警语义，可删
+    var func2 = Function.init(allocator, "f2");
+    defer func2.deinit();
+    try std.testing.expect(!optimizer.isObservableUninitRead(&func2, &inst));
+
+    // global_get_dynamic ⇒ $GLOBALS[k] / $$name 缺失必告警
+    const name_reg = Register{ .id = 99, .type_ = .php_value };
+    inst.op = .{ .global_get_dynamic = .{ .name_reg = name_reg } };
+    try std.testing.expect(optimizer.isObservableUninitRead(&func, &inst));
+
+    // 普通零副作用指令不命中
+    inst.op = .{ .move = .{ .operand = name_reg } };
+    try std.testing.expect(!optimizer.isObservableUninitRead(&func, &inst));
 }
 
 test "PassConfig presets" {

@@ -228,3 +228,51 @@ test "Optimizer: Mem2Reg on If-Else" {
 
     try std.testing.expect(found_phi);
 }
+
+test "Optimizer: Mem2Reg keeps alloca for possibly-undefined PHP variable" {
+    const allocator = std.testing.allocator;
+    var ctx = try TestContext.init(allocator);
+    defer ctx.deinit();
+
+    // ★AOT-CODEGEN-015 §9.6：条件赋值后 $x 可能未定义，提升会消灭 __def_ 告警语义
+    const source =
+        \\<?php
+        \\function test_func($cond) {
+        \\    if ($cond) {
+        \\        $x = 10;
+        \\    }
+        \\    return $x == 20;
+        \\}
+    ;
+
+    const module = try ctx.compile(source);
+
+    var config = PassConfig.releaseSafe();
+    config.mem2reg = true;
+    config.constant_propagation = false;
+    config.sccp = false;
+    config.cfg_cleanup = false;
+
+    var optimizer = IROptimizer.initWithConfig(ctx.allocator, config, null);
+    defer optimizer.deinit();
+    try optimizer.optimize(module);
+
+    var func: ?*IR.Function = null;
+    for (module.functions.items) |f| {
+        if (std.mem.eql(u8, f.name, "test_func")) {
+            func = f;
+            break;
+        }
+    }
+    try std.testing.expect(func != null);
+
+    // 未提升：home 槽（alloca）仍在，load 才能按 __def_ 发 Undefined variable
+    var found_alloca = false;
+    for (func.?.blocks.items) |block| {
+        for (block.instructions.items) |inst| {
+            if (inst.op == .alloca) found_alloca = true;
+        }
+    }
+    try std.testing.expect(found_alloca);
+}
+
