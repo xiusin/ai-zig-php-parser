@@ -5397,26 +5397,37 @@ pub const IRGenerator = struct {
                         }
                     }
                     // 写回变量：array_push 可能因 COW 克隆数组，需将修改后的数组写回变量存储
-                    if (base_target != null and base_target.?.tag == .variable) {
-                        const var_name_for_writeback = self.getString(base_target.?.data.variable.name);
-                        // 引用变量（$ref = &$this->prop / 闭包 use(&$var)）：
-                        //   - ref_capture_allocas 中的走 php_ref_assign_ptr（step 4，no_cow 不影响）
-                        //   - 不在 ref_capture_allocas 中的走 no_cow 直接赋值（避免 val_assign 写穿旧 Ref）
-                        const is_ref_var = self.isRefVar(var_name_for_writeback);
-                        const is_ref_param = self.reference_params.contains(var_name_for_writeback);
-                        if (is_ref_param) {
-                            // 引用参数：通过 *Value 指针写回（val_assign 写穿到 cell）
-                            const var_reg_wb = try self.getOrCreateVarRegister(var_name_for_writeback, base_array.type_);
-                            _ = try self.emit(.{ .store = .{ .ptr = var_reg_wb, .value = base_array, .through_ref = true } }, null);
-                        } else {
-                            const is_global_wb = self.global_vars.contains(var_name_for_writeback);
-                            const is_main_wb = if (self.current_function) |func| std.mem.eql(u8, func.name, "__main__") else false;
-                            if (is_global_wb or is_main_wb) {
-                                _ = try self.emit(.{ .global_set = .{ .name = var_name_for_writeback, .value = base_array } }, null);
-                            } else {
-                                const var_reg_wb = try self.getOrCreateVarRegister(var_name_for_writeback, base_array.type_);
-                                _ = try self.emit(.{ .store = .{ .ptr = var_reg_wb, .value = base_array, .no_cow = is_ref_var } }, null);
-                            }
+                    if (base_target) |bt| {
+                        switch (bt.tag) {
+                            .variable => {
+                                const var_name_for_writeback = self.getString(bt.data.variable.name);
+                                // 引用变量（$ref = &$this->prop / 闭包 use(&$var)）：
+                                //   - ref_capture_allocas 中的走 php_ref_assign_ptr（step 4，no_cow 不影响）
+                                //   - 不在 ref_capture_allocas 中的走 no_cow 直接赋值（避免 val_assign 写穿旧 Ref）
+                                const is_ref_var = self.isRefVar(var_name_for_writeback);
+                                const is_ref_param = self.reference_params.contains(var_name_for_writeback);
+                                if (is_ref_param) {
+                                    // 引用参数：通过 *Value 指针写回（val_assign 写穿到 cell）
+                                    const var_reg_wb = try self.getOrCreateVarRegister(var_name_for_writeback, base_array.type_);
+                                    _ = try self.emit(.{ .store = .{ .ptr = var_reg_wb, .value = base_array, .through_ref = true } }, null);
+                                } else {
+                                    const is_global_wb = self.global_vars.contains(var_name_for_writeback);
+                                    const is_main_wb = if (self.current_function) |func| std.mem.eql(u8, func.name, "__main__") else false;
+                                    if (is_global_wb or is_main_wb) {
+                                        _ = try self.emit(.{ .global_set = .{ .name = var_name_for_writeback, .value = base_array } }, null);
+                                    } else {
+                                        const var_reg_wb = try self.getOrCreateVarRegister(var_name_for_writeback, base_array.type_);
+                                        _ = try self.emit(.{ .store = .{ .ptr = var_reg_wb, .value = base_array, .no_cow = is_ref_var } }, null);
+                                    }
+                                }
+                            },
+                            // ★静态属性根：`Class::$arr[] = v` 的 array_push 可能 COW 克隆
+                            //   ⇒ 必须把修改后的数组写回静态属性表（此前只在 variable 根写回，
+                            //   静态属性根的追加被静默丢弃；AOT-CODEGEN-012 §275.4 D-4 取证时发现）。
+                            .static_property_access => {
+                                try self.emitStaticPropertyArrayWriteback(bt, base_array);
+                            },
+                            else => {},
                         }
                     }
                     return value_reg;
@@ -5425,27 +5436,36 @@ pub const IRGenerator = struct {
                 if (keys.items.len == 1) {
                     // 单层：$arr[$key] = value
                     _ = try self.emit(.{ .array_set = .{ .array = base_array, .key = keys.items[0], .value = value_reg } }, null);
-                    // 写回变量：array_set 可能因 COW 克隆数组，需将修改后的数组写回变量存储
-                    if (base_target != null and base_target.?.tag == .variable) {
-                        const var_name_for_writeback = self.getString(base_target.?.data.variable.name);
-                        // 引用变量（$ref = &$this->prop / 闭包 use(&$var)）：
-                        //   - ref_capture_allocas 中的走 php_ref_assign_ptr（step 4，no_cow 不影响）
-                        //   - 不在 ref_capture_allocas 中的走 no_cow 直接赋值（避免 val_assign 写穿旧 Ref）
-                        const is_ref_var = self.isRefVar(var_name_for_writeback);
-                        const is_ref_param = self.reference_params.contains(var_name_for_writeback);
-                        if (is_ref_param) {
-                            // 引用参数：通过 *Value 指针写回（val_assign 写穿到 cell）
-                            const var_reg_wb = try self.getOrCreateVarRegister(var_name_for_writeback, base_array.type_);
-                            _ = try self.emit(.{ .store = .{ .ptr = var_reg_wb, .value = base_array, .through_ref = true } }, null);
-                        } else {
-                            const is_global_wb = self.global_vars.contains(var_name_for_writeback);
-                            const is_main_wb = if (self.current_function) |func| std.mem.eql(u8, func.name, "__main__") else false;
-                            if (is_global_wb or is_main_wb) {
-                                _ = try self.emit(.{ .global_set = .{ .name = var_name_for_writeback, .value = base_array } }, null);
-                            } else {
-                                const var_reg_wb = try self.getOrCreateVarRegister(var_name_for_writeback, base_array.type_);
-                                _ = try self.emit(.{ .store = .{ .ptr = var_reg_wb, .value = base_array, .no_cow = is_ref_var } }, null);
-                            }
+                    // 写回：array_set 可能因 COW 克隆数组，需将修改后的数组写回变量存储
+                    if (base_target) |bt| {
+                        switch (bt.tag) {
+                            .variable => {
+                                const var_name_for_writeback = self.getString(bt.data.variable.name);
+                                // 引用变量（$ref = &$this->prop / 闭包 use(&$var)）：
+                                //   - ref_capture_allocas 中的走 php_ref_assign_ptr（step 4，no_cow 不影响）
+                                //   - 不在 ref_capture_allocas 中的走 no_cow 直接赋值（避免 val_assign 写穿旧 Ref）
+                                const is_ref_var = self.isRefVar(var_name_for_writeback);
+                                const is_ref_param = self.reference_params.contains(var_name_for_writeback);
+                                if (is_ref_param) {
+                                    // 引用参数：通过 *Value 指针写回（val_assign 写穿到 cell）
+                                    const var_reg_wb = try self.getOrCreateVarRegister(var_name_for_writeback, base_array.type_);
+                                    _ = try self.emit(.{ .store = .{ .ptr = var_reg_wb, .value = base_array, .through_ref = true } }, null);
+                                } else {
+                                    const is_global_wb = self.global_vars.contains(var_name_for_writeback);
+                                    const is_main_wb = if (self.current_function) |func| std.mem.eql(u8, func.name, "__main__") else false;
+                                    if (is_global_wb or is_main_wb) {
+                                        _ = try self.emit(.{ .global_set = .{ .name = var_name_for_writeback, .value = base_array } }, null);
+                                    } else {
+                                        const var_reg_wb = try self.getOrCreateVarRegister(var_name_for_writeback, base_array.type_);
+                                        _ = try self.emit(.{ .store = .{ .ptr = var_reg_wb, .value = base_array, .no_cow = is_ref_var } }, null);
+                                    }
+                                }
+                            },
+                            // ★静态属性根：`Class::$arr[k] = v` 同样可能 COW 克隆（与追加同因）。
+                            .static_property_access => {
+                                try self.emitStaticPropertyArrayWriteback(bt, base_array);
+                            },
+                            else => {},
                         }
                     }
                 } else {
@@ -5927,6 +5947,28 @@ pub const IRGenerator = struct {
         incoming[0] = .{ .value = current_value, .block = lhs_end_block };
         incoming[1] = .{ .value = rhs_value, .block = rhs_end_block };
         return self.emitWithResult(.{ .phi = .{ .incoming = incoming } }, .php_value);
+    }
+
+    /// ★静态属性数组写回：`Class::$arr[...] = v` / `Class::$arr[] = v` 经 COW 克隆后，
+    ///   必须把修改后的数组写回静态属性表。此前数组写回只覆盖 `$var` 根，
+    ///   静态属性根的追加/键写被静默丢弃（AOT-CODEGEN-012 §275.4 D-4 取证时发现：
+    ///   `DD::$log[] = $this->tag` 在 __destruct 内不生效，实为静态根写回缺失）。
+    fn emitStaticPropertyArrayWriteback(self: *Self, target_node: *const Node, value_reg: Register) !void {
+        var class_name = self.getString(target_node.data.static_property_access.class_name);
+        const prop_name = self.getString(target_node.data.static_property_access.property_name);
+        // 解析特殊类名（与 static_property_access 赋值同口径）
+        if (std.mem.eql(u8, class_name, "self")) {
+            if (!self.is_in_trait) {
+                if (self.current_class) |cls| class_name = cls;
+            }
+        } else if (std.mem.eql(u8, class_name, "static")) {
+            // static:: 保留运行时 LSB 解析
+        }
+        _ = try self.emit(.{ .static_property_set = .{
+            .class_name = class_name,
+            .property_name = prop_name,
+            .value = value_reg,
+        } }, null);
     }
 
     /// Store a value back to an assignment target (variable, property, static property, array element)
