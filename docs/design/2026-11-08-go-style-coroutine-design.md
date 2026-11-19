@@ -254,7 +254,12 @@ flowchart TD
 - **A（推荐）**：先补「GC 期跨协程挂起引用」压力探针（worker 挂起且持有环时由 main 强制 `gc_collect_cycles`），确认无 UAF/无泄漏后移除 2 处门禁；保留开关可回退。
 - B：维持 D4=A（禁用），仅登记为已知限制。
 
-**L-2 平台验证**：x86_64-linux 需实机跑 49 枚面板（环境限制，未纳入本轮）。
+**L-2 平台验证**：x86_64-linux 需实机跑面板（环境限制，未纳入本轮）。
+**L-2 进展（2026-11-19，`1d3c9e4`）**：已接入 CI `ubuntu-22.04` job（`linux-coroutine-smoke`）——
+apt 装 `libpcre2-dev`/`pkg-config` → `zig build` → 协程冒烟 20 枚；x86_64-linux 命中
+**asm 后端**（`asm_supported` 矩阵），覆盖 mmap 保护页、`sigfault.addr`、poll(2) 与抢占信号。
+`build.zig` 的 `/opt/homebrew/lib` 改为仅 macOS 目标追加（Linux 走系统库路径）。
+实际读数以首次 CI run 为准；本地 macOS 侧构建/单测/抽样探针已验证不受影响。
 
 **实施追记（2026-11-12）**
 
