@@ -276,8 +276,8 @@ test-memory: ## 运行内存泄漏测试
 # CI 门禁（与 .github/workflows/aot-ci.yml 等价，可本地复跑）
 # ============================================================================
 
-# 协程冒烟分组：选择/异常/GC/生命周期/抢占/面板收尾 + D-4 析构（20 枚）
-COROUTINE_SMOKE_ONLY := co_accept4|co_accept6|co_accept11|co_accept15|co_accept16|co_accept18|co_accept20|co_accept23|co_accept24|co_accept29|co_pingpong|co_fanin|co_join_order|co_probe_dtor|co_probe_exit|co_probe_mainsleep
+# 协程冒烟分组：选择/异常/GC/生命周期/抢占/容器析构/面板收尾（21 枚）
+COROUTINE_SMOKE_ONLY := co_accept4|co_accept6|co_accept11|co_accept15|co_accept16|co_accept18|co_accept20|co_accept23|co_accept24|co_accept29|co_accept30|co_pingpong|co_fanin|co_join_order|co_probe_dtor|co_probe_exit|co_probe_mainsleep
 
 test-uninit-read: ## 未初始化读告警回归（4 探针 × 3 档 + G21）
 	@echo "$(GREEN)🧪 未初始化读告警回归...$(NC)"
