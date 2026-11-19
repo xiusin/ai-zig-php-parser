@@ -14256,11 +14256,17 @@ M1 协程专项窗口期（模板禁改）内的纯取证批，R-344c「catch �
     四作用域矩阵（顶层 / `self::` / `static::` / 类名）与多层键写、嵌套追加全对齐；
     局部/形参析构时机矩阵 `in_fn=1 / in_g=1 / after_g=1 / after_keep=2` 逐行对齐 PHP；
     720 语料 0 处静态数组追加 ⇒ 零漂移。
+- **D-4 容器面（2026-11-19，`ab79325`）**：`unset($arr[$k])` / `unset($obj->prop)` 的对象析构时机。
+  修复 `releaseDeadOperands` 未登记 `array_push`/`array_set`/`array_set_nested`/`property_set`
+  的 value（容器已 retain ⇒ 判死即放）⇒ `[new X()]`、`$a[]=new X()`、`$a[k]=new X()`、`$h->p=new X()`
+  的临时对象在语句末即可析构。G30 六断言（含协程）全绿。
+  **遗留 P1**：嵌套元素 `unset($n['x']['y'])` 删除生效但对象 rc 不归零（`unset($n)` 后仍不析构），
+  疑似 `array_get` 子数组克隆持有未释放，需专项取证。
 - **D-5**：main 内 sleep/usleep 经调度器让出（G-2 修订）**追认**为正式口径；设计稿 D5 注记已更新。
 
 ### 275.5 回归读数
 
-- 协程探针全量：**51/51 PASS**（2026-11-19，含新增 G29 `co_accept29_unset_destruct.php` 与 D-4 修复后的全量复跑）
+- 协程探针全量：**52/52 PASS**（2026-11-19，含 G29 变量面 / G30 容器面与 D-4 修复后的全量复跑）
 - `zig build test`：rc=0；`-Dcoroutine=off`：构建通过、存根语义符合设计
 - 720 语料：67 Pass / 0 Fail / 1 Skip（f004 预存排除项），零漂移；D-4 修复涉及的两个静态数组样本
   （f075/f118）在 PHP 下均为 Fatal，AOT 消息/行号一致（仅栈帧差，按宪法 §七.5 忽略）
