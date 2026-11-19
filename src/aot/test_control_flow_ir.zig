@@ -276,3 +276,80 @@ test "Optimizer: Mem2Reg keeps alloca for possibly-undefined PHP variable" {
     try std.testing.expect(found_alloca);
 }
 
+test "Optimizer: Inline migrates PHP variable names to caller" {
+    const allocator = std.testing.allocator;
+    var ctx = try TestContext.init(allocator);
+    defer ctx.deinit();
+
+    // ★AOT-CODEGEN-015 §9.6：内联副本的 alloca/load 必须带变量名，
+    //   否则 lowering 不生成 __def_、DCE 不保留未初始化读 ⇒ 告警丢失。
+    const source =
+        \\<?php
+        \\function callee_fn($a) {
+        \\    $t = $a + 1;
+        \\    return $t;
+        \\}
+        \\function caller_fn() {
+        \\    return callee_fn(1);
+        \\}
+    ;
+
+    const module = try ctx.compile(source);
+
+    var caller: ?*IR.Function = null;
+    for (module.functions.items) |f| {
+        if (std.mem.eql(u8, f.name, "caller_fn")) caller = f;
+    }
+    try std.testing.expect(caller != null);
+
+    // 内联前快照：caller 已有的变量名 key（区分「迁移新增」与原有条目）
+    var before_keys = std.AutoHashMap(u32, void).init(allocator);
+    defer before_keys.deinit();
+    {
+        var it = caller.?.var_names.iterator();
+        while (it.next()) |e| try before_keys.put(e.key_ptr.*, {});
+    }
+
+    // 只开内联，避免 mem2reg/DCE 干扰断言面
+    var config = PassConfig.debug();
+    config.function_inlining = true;
+    config.inline_threshold = 50;
+
+    var optimizer = IROptimizer.initWithConfig(ctx.allocator, config, null);
+    defer optimizer.deinit();
+    try optimizer.optimize(module);
+
+    // 1) 内联确实发生：caller 中不再有对 callee_fn 的 call
+    var has_callee_call = false;
+    for (caller.?.blocks.items) |block| {
+        for (block.instructions.items) |inst| {
+            if (inst.op == .call and std.mem.eql(u8, inst.op.call.func_name, "callee_fn")) {
+                has_callee_call = true;
+            }
+        }
+    }
+    try std.testing.expect(!has_callee_call);
+
+    // 2) caller 中真实存在的 alloca 寄存器集合
+    var alloca_regs = std.AutoHashMap(u32, void).init(allocator);
+    defer alloca_regs.deinit();
+    for (caller.?.blocks.items) |block| {
+        for (block.instructions.items) |inst| {
+            if (inst.op == .alloca) {
+                if (inst.result) |r| try alloca_regs.put(r.id, {});
+            }
+        }
+    }
+
+    // 3) 迁移生效：新增 var_names 条目，key 对应 caller 的 alloca，名字来自 callee（$t）
+    var migrated: usize = 0;
+    var it = caller.?.var_names.iterator();
+    while (it.next()) |e| {
+        if (before_keys.contains(e.key_ptr.*)) continue;
+        if (!alloca_regs.contains(e.key_ptr.*)) continue;
+        if (std.mem.indexOf(u8, e.value_ptr.*, "t") != null) migrated += 1;
+    }
+    try std.testing.expect(migrated > 0);
+}
+
+

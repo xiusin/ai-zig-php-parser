@@ -85,7 +85,8 @@ sequenceDiagram
 | 层 | 位置 | 变更描述 |
 |---|---|---|
 | 测试资产 | 仓库根 4 枚 `co_accept2{5,6,7,8}_*.php` | 探针内 `set_error_handler` 输出 `WARN\|级别\|文案`；末尾 `DONE` 作为完整性标记 |
-| 测试驱动 | `scripts/run_uninit_read_regressions.sh` | 串行编译（0 字节重编一次）、双档 diff、失败片段、G21 同口径；`TMPDIR` 隔离 |
+| 测试驱动 | `scripts/run_uninit_read_regressions.sh` | 串行编译（0 字节重编一次）、三档 diff、失败片段、G21 同口径；`TMPDIR` 隔离 |
+| IR 单测 | `test_control_flow_ir.zig` | 「Inline migrates PHP variable names to caller」：编译 PHP→IR 后只开内联，断言调用消失、`caller.var_names` 新增条目且 key 对应真实 alloca、名字来自 callee（反向验证：移除迁移逻辑时该测试失败） |
 | 编译期 | `inlineFunction`（optimizer.zig） | 克隆完成后遍历 `callee.var_names`，`reg_map` 命中即 `caller.var_names.put` |
 | 观测口径 | `isObservableUninitRead` / `applyPassToggle` | 无改动；脚本通过 `--aot-disable-pass` 完成缺陷定位（inline/mem2reg/cfg 三路恢复） |
 
@@ -106,14 +107,12 @@ sequenceDiagram
 | 级别 | 问题 | 说明 |
 |---|---|---|
 | P2 | 脚本未接入 CI/Makefile | 目前手动执行；可挂到 `Makefile test` 或发布前检查清单 |
-| P2 | 内联迁移未加单测 | 现有回归脚本覆盖，但缺少不依赖 AOT 编译的快速单测 |
 
 ## 8. 后续开发/优化建议
 
 | 优先级 | 建议 | 影响面 | 落地成本 |
 |---|---|---|---|
 | P1 | 将回归脚本挂到 CI 或 `Makefile` 的 `test` 目标 | 防回归门禁 | 低：一行目标 + 文档 |
-| P2 | 给内联器 `var_names` 迁移补 IR 级单测（断言 caller.var_names 含映射） | 精确定位回归 | 中：需构造可内联函数 |
 | P2 | 四探针纳入 `scripts/run_co_panel.sh` 的可选分组（非协程面板不混入） | 面板统一 | 低 |
 
 ---
