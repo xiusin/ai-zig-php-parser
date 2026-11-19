@@ -283,12 +283,12 @@ test-uninit-read: ## 未初始化读告警回归（4 探针 × 3 档 + G21）
 	@echo "$(GREEN)🧪 未初始化读告警回归...$(NC)"
 	@scripts/run_uninit_read_regressions.sh
 
-test-coroutine-smoke: ## 协程面板冒烟（20 枚代表性探针，约 10 分钟）
+test-coroutine-smoke: ## 协程面板冒烟（21 枚代表性探针，约 10 分钟）
 	@echo "$(GREEN)🧪 协程面板冒烟分组...$(NC)"
 	@scripts/run_co_panel.sh --only '$(COROUTINE_SMOKE_ONLY)'
 
-test-coroutine-full: ## 协程面板全量（51 枚，约 30 分钟）
-	@echo "$(GREEN)🧪 协程面板全量（51 枚）...$(NC)"
+test-coroutine-full: ## 协程面板全量（52 枚，约 30 分钟）
+	@echo "$(GREEN)🧪 协程面板全量（52 枚）...$(NC)"
 	@scripts/run_co_panel.sh
 
 ci: ## CI 门禁：构建 + 单测 + 告警回归 + 协程冒烟（等价 GitHub Actions）

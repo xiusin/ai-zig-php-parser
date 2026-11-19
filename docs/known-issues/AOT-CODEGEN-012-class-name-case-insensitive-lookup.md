@@ -14260,16 +14260,34 @@ M1 协程专项窗口期（模板禁改）内的纯取证批，R-344c「catch �
   修复 `releaseDeadOperands` 未登记 `array_push`/`array_set`/`array_set_nested`/`property_set`
   的 value（容器已 retain ⇒ 判死即放）⇒ `[new X()]`、`$a[]=new X()`、`$a[k]=new X()`、`$h->p=new X()`
   的临时对象在语句末即可析构。G30 六断言（含协程）全绿。
-  **遗留 P1**：嵌套元素 `unset($n['x']['y'])` 删除生效但对象 rc 不归零（`unset($n)` 后仍不析构），
-  疑似 `array_get` 子数组克隆持有未释放，需专项取证。
+- **D-4 容器面续（2026-11-19，嵌套 unset 遗留 P1 已修）**：
+  - **根因一（运行时）**：`PHPArray.unset` 的 mixed（字符串键）分支写成
+    `stored_value.retain() → orderedRemove → release()`，而 `orderedRemove` 只摘槽位、**不释放**键值
+    ⇒ 两次 retain/release 互相抵消，数组自身持有的那一份引用永久滞留（对象 rc 不归零、键字符串同漏）。
+    修法：删除移除前的 retain，保留移除后的 release（先摘除、再析构，顺序符合 PHP）。
+    packed（整数键）分支本就正确 ⇒ 这解释了「整数键数组 unset 正常、字符串键数组全漏」的现象。
+  - **根因二（码生成）**：`$obj->prop[k] = v` 以 `.call php_property_array_*_with_obj` 形态发射，
+    而 `releaseDeadOperands` 对 `.call` 一律不释放实参 ⇒ value 临时引用滞留到帧清理。
+    修法：`propertyArrayWriteValueArg` 为五个写族内建登记 value 实参下标，liveness 判死即还应。
+  - **运行时配套**：四个 push 族函数内部原先 `value.retain()` + `push/set` 内部再 retain ⇒ 双重持有；
+    删除显式 retain，容器引用统一由 `set`/`push` 内部承担。
+  - **验证**：A~H 八形态（单层/嵌套字面量/嵌套写/变量子数组/嵌套追加/属性数组/属性对象/三层）
+    PHP↔AOT 逐行一致；push 族 I/J/K 三形态一致；G30 扩写至 **12 断言**全绿。
+  - **新登记 P2（既有机制，独立）**：`unsetGlobalVar` 无条件 `php_force_destruct_if_object`
+    ⇒ `$v = new X; $arr['k'] = $v; unset($v);` 时容器仍在持有却提前触发 `__destruct`
+    （PHP 不析构）。该 hack 用于抵偿 AOT 实现层残留引用，收缩需专项评估，暂不动。
 - **D-5**：main 内 sleep/usleep 经调度器让出（G-2 修订）**追认**为正式口径；设计稿 D5 注记已更新。
 
 ### 275.5 回归读数
 
-- 协程探针全量：**52/52 PASS**（2026-11-19，含 G29 变量面 / G30 容器面与 D-4 修复后的全量复跑）
+- 协程探针全量：**52/52 PASS**（2026-11-19，含 G29 变量面 / G30 容器面 12 断言与 D-4 修复后的全量复跑）
 - `zig build test`：rc=0；`-Dcoroutine=off`：构建通过、存根语义符合设计
-- 720 语料：67 Pass / 0 Fail / 1 Skip（f004 预存排除项），零漂移；D-4 修复涉及的两个静态数组样本
-  （f075/f118）在 PHP 下均为 Fatal，AOT 消息/行号一致（仅栈帧差，按宪法 §七.5 忽略）
+- 未初始化读告警回归：13/13 PASS（4 探针 × 3 档 + G21）
+- 720 语料（D-4 嵌套 unset 修复后全量复跑）：**67 Pass / 0 Fail / 1 Skip**（f004 预存排除项），零漂移；
+  D-4 修复涉及的两个静态数组样本（f075/f118）在 PHP 下均为 Fatal，AOT 消息/行号一致
+  （仅栈帧差，按宪法 §七.5 忽略）
+- 引用账专项探针（PHP↔AOT 逐行）：单层字符串键 / 嵌套字面量 / 嵌套写 / 变量子数组 / 嵌套追加 /
+  属性数组 set+push / 属性对象 / 三层嵌套 / packed→mixed 转换，全部一致
 
 ---
 

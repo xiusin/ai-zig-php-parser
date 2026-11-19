@@ -23108,6 +23108,21 @@ pub const NativeLinker = struct {
         return "";
     }
 
+    /// 以 `.call` 形态发射的「属性数组写」运行时函数：返回 value 实参下标。
+    /// 这些函数内部只对 value 执行 retain 后写入容器（数组自有一份）⇒ 调用方寄存器
+    /// 持有的是独立引用，liveness 判死即还应（`$obj->prop[k] = new X()` 的对象
+    /// 才能在 unset/覆盖语句点析构，而非滞留到帧清理）。
+    fn propertyArrayWriteValueArg(func_name: []const u8) ?usize {
+        // 前缀快速否决（每次 .call 都会经过，避免逐名比较的开销）
+        if (!std.mem.startsWith(u8, func_name, "php_property_array_")) return null;
+        if (std.mem.eql(u8, func_name, "php_property_array_set_with_obj")) return 3;
+        if (std.mem.eql(u8, func_name, "php_property_array_push_with_obj")) return 2;
+        if (std.mem.eql(u8, func_name, "php_property_array_push_key_with_obj")) return 3;
+        if (std.mem.eql(u8, func_name, "php_property_array_set_key2_with_obj")) return 4;
+        if (std.mem.eql(u8, func_name, "php_property_array_push_key2_with_obj")) return 4;
+        return null;
+    }
+
     /// Release死亡的操作数
     fn releaseDeadOperands(
         self: *Self,
@@ -23140,8 +23155,15 @@ pub const NativeLinker = struct {
             .type_check => |op| {
                 try used_regs.append(self.allocator, op.value.id);
             },
-            // call 可能消费参数（如 php_array_iter_free），不释放 args
-            .call => {},
+            // call 可能消费参数（如 php_array_iter_free），不释放 args；
+            // 例外：属性数组写族内部对 value 只 retain 进容器 ⇒ value 寄存器这份独立可放。
+            .call => |op| {
+                if (propertyArrayWriteValueArg(op.func_name)) |arg_idx| {
+                    if (arg_idx < op.args.len) {
+                        try used_regs.append(self.allocator, op.args[arg_idx].id);
+                    }
+                }
+            },
             // call_indirect 可能消费参数，不释放
             .call_indirect => {},
             // load 的 ptr 被结果引用（bitwise copy），不释放

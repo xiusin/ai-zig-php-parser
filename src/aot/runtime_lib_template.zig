@@ -2879,8 +2879,8 @@ pub const PHPArray = struct {
             if (self.mixed != null) return;
             var map = std.ArrayHashMapUnmanaged(ArrayKey, Value, ArrayContext, true){};
             for (self.packed_values.items, 0..) |v, idx| {
-                const retained = v.retain();
-                _ = retained;
+                // 所有权转移：packed 槽持有的那份引用随条目移交给 map，
+                // 不能再 retain（否则每个元素多一份永久引用 ⇒ unset/析构永不归零）。
                 try map.put(self.allocator, .{ .integer = @intCast(idx) }, v);
             }
             self.packed_values.deinit(self.allocator);
@@ -3281,10 +3281,8 @@ pub const PHPArray = struct {
             const entry = m.entries.get(idx);
             const stored_key = entry.key;
             const stored_value = entry.value;
-            if (stored_key == .string) {
-                stored_key.string.retain();
-            }
-            _ = stored_value.retain();
+            // orderedRemove 只摘除槽位、不释放键值 ⇒ 此处释放的正是「数组自身持有的那一份引用」。
+            // 若先 retain 再 release，两次操作互相抵消 ⇒ 数组引用永久滞留（对象不析构/键字符串泄漏）。
             _ = m.orderedRemove(key);
             stored_value.release(allocator);
             if (stored_key == .string) {
@@ -33911,7 +33909,7 @@ pub fn php_property_array_push_with_obj(obj_val: Value, prop_name: Value, value:
     }
 
     const arr = prop_val.asArray();
-    _ = value.retain();
+    // value 的容器引用由 push 内部 retain 承担（调用方寄存器那份由代码生成侧语句末释放）
     try arr.push(runtime_allocator, value);
 }
 
@@ -33950,7 +33948,6 @@ pub fn php_property_array_push_key_with_obj(obj_val: Value, prop_name: Value, ke
 
     // 追加到子数组
     const sub_arr = sub_val.asArray();
-    _ = value.retain();
     try sub_arr.push(runtime_allocator, value);
 }
 
@@ -33990,7 +33987,6 @@ pub fn php_property_array_push_key2_with_obj(obj_val: Value, prop_name: Value, k
     }
 
     const sub2_arr = sub2_val.asArray();
-    _ = value.retain();
     try sub2_arr.push(runtime_allocator, value);
 }
 
@@ -34020,7 +34016,6 @@ pub fn php_property_array_set_key2_with_obj(obj_val: Value, prop_name: Value, ke
 
     const sub_arr = sub_val.asArray();
     const arr_key2 = normalizeArrayKeyFromValue(key2);
-    _ = value.retain();
     try sub_arr.set(runtime_allocator, arr_key2, value);
 }
 pub fn php_property_array_set_with_obj(obj_val: Value, prop_name: Value, key: Value, value: Value, _: Value) !void {
