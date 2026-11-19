@@ -1,0 +1,126 @@
+name: AOT CI
+
+# AOT 门禁：构建 + 单测 + 未初始化读告警回归 + 协程面板
+#
+# 设计要点：
+#   1. 运行平台 macos-14（arm64）——与本地开发机同架构，协程 asm 后端/栈保护页
+#      只在同类平台上有验证意义；
+#   2. PR/push 走**协程冒烟分组**（20 枚代表性探针），控制在 ~30 分钟内；
+#   3. 全量 51 枚面板走 nightly（cron）或手动 workflow_dispatch 触发；
+#   4. 允许失败重跑：脚本自带「0 字节产物重编一次」，CI 侧不再重复重试。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      full_coroutine_panel:
+        description: "跑全量协程面板（51 枚，约 30~60 分钟）"
+        type: boolean
+        default: false
+  schedule:
+    # 每日 18:00 UTC（北京时间次日 02:00）跑全量面板
+    - cron: "0 18 * * *"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ZIG_VERSION: "0.17.1"
+  # 面板/回归脚本的超时（CI 机器较慢，编译放宽到 1800s）
+  CO_PANEL_COMPILE_TIMEOUT: "1800"
+  CO_PANEL_RUN_TIMEOUT: "30"
+  UNINIT_COMPILE_TIMEOUT: "900"
+  UNINIT_RUN_TIMEOUT: "30"
+  # 协程冒烟分组：选择/异常/GC/生命周期/抢占/面板收尾 + D-4 析构
+  COROUTINE_SMOKE_ONLY: 'co_accept4|co_accept6|co_accept11|co_accept15|co_accept16|co_accept18|co_accept20|co_accept23|co_accept24|co_accept29|co_pingpong|co_fanin|co_join_order|co_probe_dtor|co_probe_exit|co_probe_mainsleep'
+
+jobs:
+  build-and-regress:
+    name: 构建 + 单测 + 告警回归 + 协程冒烟
+    runs-on: macos-14
+    timeout-minutes: 75
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装系统依赖（pcre2 / coreutils / php）
+        run: |
+          set -euo pipefail
+          brew install pcre2 coreutils
+          if ! command -v php >/dev/null 2>&1; then
+            brew install php
+          fi
+          php -v | head -1
+          # 脚本依赖 timeout/gtimeout（coreutils 提供 gtimeout）
+          command -v timeout >/dev/null 2>&1 || command -v gtimeout >/dev/null 2>&1
+
+      - name: 安装 Zig ${{ env.ZIG_VERSION }}
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - name: 缓存 Zig 编译缓存
+        uses: actions/cache@v4
+        with:
+          path: |
+            .zig-cache
+            ~/.cache/zig
+          key: ${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig', 'build.zig.zon') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-
+
+      - name: 构建（AOT 编译器）
+        run: zig build
+
+      - name: 单元测试
+        run: zig build test
+
+      - name: 未初始化读告警回归（4 探针 × 3 档 + G21）
+        run: scripts/run_uninit_read_regressions.sh
+
+      - name: 协程面板（冒烟分组）
+        run: |
+          scripts/run_co_panel.sh --only "$COROUTINE_SMOKE_ONLY"
+
+  full-coroutine-panel:
+    name: 协程面板全量（51 枚）
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event.inputs.full_coroutine_panel == 'true'
+    runs-on: macos-14
+    timeout-minutes: 150
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装系统依赖（pcre2 / coreutils / php）
+        run: |
+          set -euo pipefail
+          brew install pcre2 coreutils
+          if ! command -v php >/dev/null 2>&1; then
+            brew install php
+          fi
+
+      - name: 安装 Zig ${{ env.ZIG_VERSION }}
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - name: 缓存 Zig 编译缓存
+        uses: actions/cache@v4
+        with:
+          path: |
+            .zig-cache
+            ~/.cache/zig
+          key: ${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig', 'build.zig.zon') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-
+
+      - name: 构建（AOT 编译器）
+        run: zig build
+
+      - name: 协程面板（全量 51 枚）
+        run: scripts/run_co_panel.sh

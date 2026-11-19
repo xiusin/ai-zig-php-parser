@@ -1,5 +1,5 @@
 # ============================================================================
-.PHONY: help setup dev dev-debug dev-verbose build build-verbose build-debug test test-verbose test-debug clean clean-cache clean-build clean-temp clean-all clean-all-extended clean-deep clean-docs clean-logs install run fmt lint bench bench-compare bench-table docker docs debug-info debug-build debug-run debug-test release release-debug release-fast release-small release-all package package-debug package-fast package-small package-all dist dist-debug dist-fast dist-small dist-all cross-linux-x64 cross-linux-arm64 cross-macos-x64 cross-macos-arm64 cross-windows-x64 cross-all cross-release-all cross-package-all
+.PHONY: help setup dev dev-debug dev-verbose build build-verbose build-debug test test-verbose test-debug clean clean-cache clean-build clean-temp clean-all clean-all-extended clean-deep clean-docs clean-logs install run fmt lint bench bench-compare bench-table docker docs debug-info debug-build debug-run debug-test release release-debug release-fast release-small release-all package package-debug package-fast package-small package-all dist dist-debug dist-fast dist-small dist-all cross-linux-x64 cross-linux-arm64 cross-macos-x64 cross-macos-arm64 cross-windows-x64 cross-all cross-release-all cross-package-all ci test-uninit-read test-coroutine-smoke test-coroutine-full
 # ============================================================================
 
 # 默认目标
@@ -271,6 +271,39 @@ test-examples: ## 测试示例文件
 test-memory: ## 运行内存泄漏测试
 	@echo "$(GREEN)🧠 运行内存泄漏测试...$(NC)"
 	@zig build leak-check
+
+# ============================================================================
+# CI 门禁（与 .github/workflows/aot-ci.yml 等价，可本地复跑）
+# ============================================================================
+
+# 协程冒烟分组：选择/异常/GC/生命周期/抢占/面板收尾 + D-4 析构（20 枚）
+COROUTINE_SMOKE_ONLY := co_accept4|co_accept6|co_accept11|co_accept15|co_accept16|co_accept18|co_accept20|co_accept23|co_accept24|co_accept29|co_pingpong|co_fanin|co_join_order|co_probe_dtor|co_probe_exit|co_probe_mainsleep
+
+test-uninit-read: ## 未初始化读告警回归（4 探针 × 3 档 + G21）
+	@echo "$(GREEN)🧪 未初始化读告警回归...$(NC)"
+	@scripts/run_uninit_read_regressions.sh
+
+test-coroutine-smoke: ## 协程面板冒烟（20 枚代表性探针，约 10 分钟）
+	@echo "$(GREEN)🧪 协程面板冒烟分组...$(NC)"
+	@scripts/run_co_panel.sh --only '$(COROUTINE_SMOKE_ONLY)'
+
+test-coroutine-full: ## 协程面板全量（51 枚，约 30 分钟）
+	@echo "$(GREEN)🧪 协程面板全量（51 枚）...$(NC)"
+	@scripts/run_co_panel.sh
+
+ci: ## CI 门禁：构建 + 单测 + 告警回归 + 协程冒烟（等价 GitHub Actions）
+	@echo "$(BLUE)╔═══════════════════════════════════════╗$(NC)"
+	@echo "$(BLUE)║           CI 门禁（本地）              ║$(NC)"
+	@echo "$(BLUE)╚═══════════════════════════════════════╝$(NC)"
+	@echo "$(CYAN)1/4 构建$(NC)"
+	@timeout 900 zig build
+	@echo "$(CYAN)2/4 单元测试$(NC)"
+	@timeout 900 zig build test
+	@echo "$(CYAN)3/4 未初始化读告警回归$(NC)"
+	@scripts/run_uninit_read_regressions.sh
+	@echo "$(CYAN)4/4 协程面板冒烟$(NC)"
+	@scripts/run_co_panel.sh --only '$(COROUTINE_SMOKE_ONLY)'
+	@echo "$(GREEN)✅ CI 门禁全绿$(NC)"
 
 # ============================================================================
 bench: ## 运行性能基准测试
