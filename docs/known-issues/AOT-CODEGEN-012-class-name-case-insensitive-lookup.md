@@ -14238,14 +14238,32 @@ M1 协程专项窗口期（模板禁改）内的纯取证批，R-344c「catch �
 ### 275.4 D-3/D-4/D-5 裁决
 
 - **D-3**：`Atomic::add/sub` 返**新值**（与 increment/decrement 一致；对齐 Go `atomic.AddInt64`）。实施：`PHPAtomic.add/sub/increment/decrement` 全部用 `+%/-%`（原子回绕语义）。验证：G13 `g.atomic_add_new` / `g.atomic_sub_new` / `g.atomic_load`。
-- **D-4（登记，不在本轮修）**：对象 `__destruct` 即时性——`unset($o)` 后不立即析构（**无协程对照脚本同样如此**，属既有对象 GC 缓冲行为）。拟独立工单处理，验收面=PHP `unset` 即析构 + `gc_collect_cycles` 周期回收；本轮仅登记，避免与协程轮混改。
+- **D-4（2026-11-19 已修，根因更正）**：
+  - **登记时的判定被实测推翻**：`unset($o)` 的 `__destruct` **本就即时触发**
+    （析构内 `echo "D|..."` 可打印 ⇒ 调度到达），并非「GC 缓冲延迟」。
+  - **真实缺陷**：`Class::$arr[] = v`（静态属性根的数组**追加**）被静默丢弃——
+    `generateAssignment` 的 append 写回只覆盖 `$var` 根、单键写回同样只覆盖 `$var`
+    ⇒ 用静态数组记日志的析构探针永远读到空数组（`co_probe_dtor.php` 的
+    `after_unset count=0` 由此而来）。`W::$arr["k"]="v"` 在 rc==1 时原地改侥幸生效，
+    掩盖了同一根因。
+  - **修法**：数组写回的两条路径（append / 单键）增加 `.static_property_access` 分支，
+    统一走 `emitStaticPropertyArrayWriteback`（含 `self::` 解析，`static::` 保留 LSB）。
+  - **禁止项（实测）**：不可给 `.unset_var` 加无条件 `php_force_destruct_if_object`——
+    形参 `unset($o)` 场景 PHP **不**析构（调用方仍持有），加 force 会提前析构
+    （实测 `in_g=2` vs PHP `in_g=1`）⇒ 局部 unset 维持「release 到 0 即析构」原路径。
+  - **验证**：`co_probe_dtor.php` PHP↔AOT 逐行一致（`after_unset=1` / `after_gc=1`）；
+    新增 G29 五断言（main 即时析构 / 未 unset 存活 / 非对象 / 协程内 / 重复 unset 幂等）；
+    四作用域矩阵（顶层 / `self::` / `static::` / 类名）与多层键写、嵌套追加全对齐；
+    局部/形参析构时机矩阵 `in_fn=1 / in_g=1 / after_g=1 / after_keep=2` 逐行对齐 PHP；
+    720 语料 0 处静态数组追加 ⇒ 零漂移。
 - **D-5**：main 内 sleep/usleep 经调度器让出（G-2 修订）**追认**为正式口径；设计稿 D5 注记已更新。
 
 ### 275.5 回归读数
 
-- 协程探针全量：40/40 PASS（G12 42 断言、G13 20、G14 9、G15 7、G16 6、G17 8 + 既有组）
+- 协程探针全量：**51/51 PASS**（2026-11-19，含新增 G29 `co_accept29_unset_destruct.php` 与 D-4 修复后的全量复跑）
 - `zig build test`：rc=0；`-Dcoroutine=off`：构建通过、存根语义符合设计
-- 720 语料：67 Pass / 0 Fail / 1 Skip（f004 预存排除项），零漂移
+- 720 语料：67 Pass / 0 Fail / 1 Skip（f004 预存排除项），零漂移；D-4 修复涉及的两个静态数组样本
+  （f075/f118）在 PHP 下均为 Fatal，AOT 消息/行号一致（仅栈帧差，按宪法 §七.5 忽略）
 
 ---
 
