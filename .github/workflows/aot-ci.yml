@@ -85,6 +85,46 @@ jobs:
         run: |
           scripts/run_co_panel.sh --only "$COROUTINE_SMOKE_ONLY"
 
+  linux-coroutine-smoke:
+    name: 协程冒烟（ubuntu x86_64 · asm 后端）
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装系统依赖（libpcre2-dev）
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          # pkg-config：zig linkSystemLibrary 经它定位 pcre2 头/库；
+          # libpcre2-dev：提供动态 .so 与静态 .a（AOT 产物在 Linux 走 -static）
+          sudo apt-get install -y libpcre2-dev pkg-config
+          pkg-config --modversion libpcre2-8
+          ls -la /usr/lib/x86_64-linux-gnu/libpcre2-8.*
+
+      - name: 安装 Zig ${{ env.ZIG_VERSION }}
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - name: 缓存 Zig 编译缓存
+        uses: actions/cache@v4
+        with:
+          path: |
+            .zig-cache
+            ~/.cache/zig
+          key: ${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig', 'build.zig.zon') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-
+
+      - name: 构建（x86_64-linux · asm 后端）
+        run: zig build
+
+      - name: 协程面板（冒烟分组 · x86_64-linux）
+        run: |
+          scripts/run_co_panel.sh --only "$COROUTINE_SMOKE_ONLY"
+
   full-coroutine-panel:
     name: 协程面板全量（51 枚）
     if: >-

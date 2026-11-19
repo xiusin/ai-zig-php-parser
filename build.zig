@@ -116,7 +116,11 @@ pub fn build(b: *std.Build) void {
     exe.root_module.addOptions("build_options", build_options);
     exe.root_module.link_libc = true;
     exe.root_module.linkSystemLibrary("pcre2-8", .{});
-    exe.root_module.addLibraryPath(.{ .cwd_relative = "/opt/homebrew/lib" });
+    // 仅 macOS 需要显式 homebrew 路径；Linux 走系统默认库路径（apt: libpcre2-dev），
+    // 避免在非 macOS 目标上追加不存在的 -L（L-2 平台验证的构建前置）。
+    if (target.result.os.tag == .macos) {
+        exe.root_module.addLibraryPath(.{ .cwd_relative = "/opt/homebrew/lib" });
+    }
 
     b.installArtifact(exe);
 
