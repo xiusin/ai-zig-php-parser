@@ -3,10 +3,10 @@
 //   PHP 语义：unset($v) 只移除该符号对对象的引用，__destruct 由剩余引用计数归零触发。
 //   覆盖：唯一引用（应析构）/ 另一变量 / 数组元素 / 对象属性 / 静态属性 / 闭包 use /
 //        引用别名 / 持有者仍可安全使用 / 函数内 global unset / $GLOBALS 元素 / 形参 /
-//        覆盖赋值 / 协程内 unset（唯一引用与外部持有两形）。
+//        覆盖赋值 / 协程内 global unset（全局保留、不析构）。
 //   断言失败 ⇒ exit(1)，由面板按期望退出码 0 捕获。
-//   关联已知差异（不纳入断言）：`global $g; unset($g)` 后 AOT 删除全局表项，
-//   PHP 仅解绑局部引用（工单 §四，待 AOT-CODEGEN-017 裁决）。
+//   注：`global $g; unset($g)` 只解绑局部（PHP 语义）由 AOT-CODEGEN-017 一期修复，
+//       本探针不再保留「删除全局表项」的旧诊断。
 class A16 {
     public static $log = [];
     public $name;
@@ -108,13 +108,14 @@ $p3 = new A16("P3");
 $p3 = null;
 a16_check("p3.overwrite_dtor", count(a16_snap()) === 1);
 
-// P4/P5) 协程内 unset 全局：唯一引用应析构；外部持有不应析构
+// P4/P5) 协程内 unset 全局：global 声明只解绑局部 ⇒ 全局保留、均不析构
 if (function_exists('go')) {
     $g4 = new A16("P4");
     function a16_coro_unset4() { global $g4; unset($g4); }
     go('a16_coro_unset4');
     go_wait_all();
-    a16_check("p4.coro_unique_dtor", count(a16_snap()) === 1);
+    // AOT-CODEGEN-017 一期：global unset 不删全局 ⇒ 对象仍被全局持有，不析构
+    a16_check("p4.coro_global_kept", count(a16_snap()) === 0 && isset($GLOBALS['g4']));
 
     $g5 = new A16("P5");
     $keep5 = $g5;

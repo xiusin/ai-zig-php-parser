@@ -276,19 +276,19 @@ test-memory: ## 运行内存泄漏测试
 # CI 门禁（与 .github/workflows/aot-ci.yml 等价，可本地复跑）
 # ============================================================================
 
-# 协程冒烟分组：选择/异常/GC/生命周期/抢占/容器析构/全局 unset 析构/面板收尾（22 枚）
-COROUTINE_SMOKE_ONLY := co_accept4|co_accept6|co_accept11|co_accept15|co_accept16|co_accept18|co_accept20|co_accept23|co_accept24|co_accept29|co_accept30|aot016_force_destruct_matrix|co_pingpong|co_fanin|co_join_order|co_probe_dtor|co_probe_exit|co_probe_mainsleep
+# 协程冒烟分组：选择/异常/GC/生命周期/抢占/容器析构/全局 unset 析构/作用域 unset/面板收尾（23 枚）
+COROUTINE_SMOKE_ONLY := co_accept4|co_accept6|co_accept11|co_accept15|co_accept16|co_accept18|co_accept20|co_accept23|co_accept24|co_accept29|co_accept30|aot016_force_destruct_matrix|aot017_unset_scope|co_pingpong|co_fanin|co_join_order|co_probe_dtor|co_probe_exit|co_probe_mainsleep
 
 test-uninit-read: ## 未初始化读告警回归（4 探针 × 3 档 + G21）
 	@echo "$(GREEN)🧪 未初始化读告警回归...$(NC)"
 	@scripts/run_uninit_read_regressions.sh
 
-test-coroutine-smoke: ## 协程面板冒烟（22 枚代表性探针，约 10 分钟）
+test-coroutine-smoke: ## 协程面板冒烟（23 枚代表性探针，约 10 分钟）
 	@echo "$(GREEN)🧪 协程面板冒烟分组...$(NC)"
 	@scripts/run_co_panel.sh --only '$(COROUTINE_SMOKE_ONLY)'
 
-test-coroutine-full: ## 协程面板全量（53 枚，约 30 分钟）
-	@echo "$(GREEN)🧪 协程面板全量（53 枚）...$(NC)"
+test-coroutine-full: ## 协程面板全量（54 枚，约 30 分钟）
+	@echo "$(GREEN)🧪 协程面板全量（54 枚）...$(NC)"
 	@scripts/run_co_panel.sh
 
 ci: ## CI 门禁：构建 + 单测 + 告警回归 + 协程冒烟（等价 GitHub Actions）

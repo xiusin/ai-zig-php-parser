@@ -7271,6 +7271,28 @@ pub const IRGenerator = struct {
         return self.emitWithResult(.{ .phi = .{ .incoming = incoming } }, .php_value);
     }
 
+    /// ★AOT-CODEGEN-017 方案 C：`unset($GLOBALS[k])` 同步删除全局表项。
+    ///   PHP 的 `$GLOBALS` 是全局符号表视图 ⇒ 删除元素即删除全局变量；
+    ///   AOT 的 `$GLOBALS` 是 global_vars 的派生快照（`syncGlobalsArray` 每次读取重建），
+    ///   故只需删 `global_vars` 表项，下次读取自然不含该键。
+    ///   仅接管单层 `$GLOBALS[k]`；多层 `unset($GLOBALS['a']['b'])` 仍是数组元素删除（原路径）。
+    ///   返回 true 表示已发出删除（调用方不得再发 array_unset）。
+    fn tryEmitGlobalsElementUnset(self: *Self, target_idx: Node.Index, key_idx: Node.Index) !bool {
+        const target = self.getNode(target_idx) orelse return false;
+        if (target.tag != .variable) return false;
+        if (!std.mem.eql(u8, self.getString(target.data.variable.name), "$GLOBALS")) return false;
+
+        const key_reg = try self.generateExpression(key_idx);
+        const args = try self.allocator.alloc(Register, 1);
+        args[0] = key_reg;
+        _ = try self.emit(.{ .call = .{
+            .func_name = "php_globals_unset_dynamic",
+            .args = args,
+            .return_type = .void,
+        } }, null);
+        return true;
+    }
+
     /// ★AOT-CODEGEN-014（A/续）：`$GLOBALS` 根链写回统一走全局表。
     ///   背景：$GLOBALS 数组是 global_vars 的派生快照（读时重建），直接 array_set 会
     ///   写进快照副本并丢失；`array_push` 在共享数组（rc>2）上还会克隆到临时寄存器。
@@ -8534,6 +8556,11 @@ pub const IRGenerator = struct {
                     if (arg_node.?.tag == .array_access) {
                         const access = arg_node.?.data.array_access;
                         if (access.index) |key_idx| {
+                            // ★AOT-CODEGEN-017 方案 C：unset($GLOBALS[k]) ⇒ 同步删除全局表项
+                            if (try self.tryEmitGlobalsElementUnset(access.target, key_idx)) {
+                                unset_handled = true;
+                                continue;
+                            }
                             const array_reg = try self.generateExpression(access.target);
                             const key_reg = try self.generateExpression(key_idx);
                             _ = try self.emit(.{ .array_unset = .{ .array = array_reg, .key = key_reg } }, null);
@@ -8593,17 +8620,27 @@ pub const IRGenerator = struct {
                                 _ = try self.emit(.{ .unset_var = .{ .operand = var_reg } }, null);
                             }
                         } else {
-                            // 不在var_registers中，是全局变量
-                            // 使用 call 指令而非 global_unset，避免 const_string 被优化器移除
-                            const str_id = try self.module.?.internString(var_name);
-                            const var_name_str = try self.emitWithResult(.{ .const_string = str_id }, .php_string);
-                            const unset_args = try self.allocator.alloc(Register, 1);
-                            unset_args[0] = var_name_str;
-                            _ = try self.emitWithResult(.{ .call = .{
-                                .func_name = "php_global_unset_var",
-                                .args = unset_args,
-                                .return_type = .php_value,
-                            } }, .php_value);
+                            // ★AOT-CODEGEN-017 方案 A：作用域分流。
+                            //   PHP 顶层 unset ＝ 删除全局变量；函数内没有局部绑定寄存器
+                            //   （未声明 local / 未 `global` 绑定）时：未定义局部 unset 无效果，
+                            //   `global $g; unset($g)` 只解除本函数绑定、全局必须保留
+                            //   ⇒ 非 __main__ 一律不得触碰 global_vars。
+                            const is_main = if (self.current_function) |func|
+                                std.mem.eql(u8, func.name, "__main__")
+                            else
+                                false;
+                            if (is_main) {
+                                // 顶层：删除全局变量
+                                const str_id = try self.module.?.internString(var_name);
+                                const var_name_str = try self.emitWithResult(.{ .const_string = str_id }, .php_string);
+                                const unset_args = try self.allocator.alloc(Register, 1);
+                                unset_args[0] = var_name_str;
+                                _ = try self.emitWithResult(.{ .call = .{
+                                    .func_name = "php_global_unset_var",
+                                    .args = unset_args,
+                                    .return_type = .php_value,
+                                } }, .php_value);
+                            }
                         }
 
                         unset_handled = true;

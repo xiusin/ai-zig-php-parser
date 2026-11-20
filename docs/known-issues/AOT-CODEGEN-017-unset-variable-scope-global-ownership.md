@@ -1,7 +1,7 @@
 # AOT-CODEGEN-017：unset 变量的作用域归属（`global` 声明 / 顶层 / `$GLOBALS` 元素）
 
 **登记**: 2026-11-20
-**状态**: 待修复（取证完成，方案待裁决）
+**状态**: 一期已修复（2026-11-20，方案 A + C）；二期 B（global 引用绑定）待裁决
 **范围**: AOT IR 生成 `unset($var)` 的作用域分流 + `global_stmt` 绑定模型 + `$GLOBALS` 元素 unset 的全局表同步
 **基线**: AOT `793840c`（AOT-CODEGEN-016 方案 A 后）/ PHP 8.5.8
 
@@ -112,6 +112,19 @@ AOT 对 `global_vars` 集合内的变量读写直连全局表，没有「当前�
 6. `zig build test`、未初始化读 13/13、冒烟 22/22、面板 53/53、720 语料 67/0/1。
 7. 新增回归探针（建议 `aot017_unset_scope.php`）纳入面板与冒烟。
 
+### 5.1 一期修复落地（2026-11-20，方案 A + C）
+
+- `ir_generator.zig` `unset($var)`：无局部绑定寄存器时按 `__main__` 分流——顶层删除全局；
+  非 `__main__` 一律 no-op（`global $g; unset($g)` 只解绑局部；未声明 global 的未定义局部 unset 无效果）
+  ⇒ 修场景 1 / 2 / 5 / 9。
+- 新增 `tryEmitGlobalsElementUnset`：`unset($GLOBALS[k])` 改发 `php_globals_unset_dynamic(k)`；
+  运行时函数删除 `global_vars` 表项（`$GLOBALS` 快照由 `syncGlobalsArray` 下次读取重建）
+  ⇒ 修场景 4。
+- 新增回归探针 `aot017_unset_scope.php`（PHP 6 断言 / AOT 7 断言含协程，失败 `exit(1)`），
+  面板 **54 枚**、冒烟 **23 枚**；`Makefile` / `aot-ci.yml` 同步。
+- 残余（二期 B）：场景 7（unset 后 `isset` 变 `SET`）、场景 8（重新赋值仍写全局），
+  探针中保留诊断行、不纳入断言。
+
 ## 六、取证探针（内嵌，供修复时固化）
 
 ```php
@@ -171,10 +184,11 @@ AOT: s1=MISSING s2=MISSING s3=MISSING s4=G4 s5=1/0 s6=G6 s7=UNSET s8=NEW8 s9=1/0
 ## 七、状态与后续
 
 - [x] 取证（2026-11-20，AOT `793840c`，PHP 8.5.8）
-- [ ] 方案裁决（建议一期 A + C，二期 B）
-- [ ] 修复实施与回归
-- [ ] 固化探针 `aot017_unset_scope.php` 到面板/冒烟
-- [ ] 场景 7/8 的残余口径登记
+- [x] 方案裁决（老铁 2026-11-20 批准一期 A + C）
+- [x] 一期修复实施（场景 1/2/4/5/9 对齐）
+- [x] 固化探针 `aot017_unset_scope.php` 到面板/冒烟
+- [ ] 二期 B：`global` 局部引用绑定（场景 7/8）
+- [ ] 二期前的残余口径观察（夜间全量）
 
 ---
 

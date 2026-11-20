@@ -1,5 +1,5 @@
 #!/bin/bash
-# 协程探针全量面板（53 枚 co_*.php + aot016）：串行编译 + 运行 + 期望退出码校验
+# 协程探针全量面板（54 枚：co_*.php + aot016/017）：串行编译 + 运行 + 期望退出码校验
 #
 # 设计约束（规避本机资源竞争导致的 0 字节产物）：
 #   1. **串行**编译/运行——并行 `zig build-exe` 在负载高时会出现 0 字节可执行文件；
@@ -120,6 +120,7 @@ PROBES=(
     "co_probe_goself.php:0"
     "co_probe_dtor.php:0"
     "aot016_force_destruct_matrix.php:0"
+    "aot017_unset_scope.php:0"
 )
 
 # 串行编译：0=成功；1=失败（产物已在 $WORK/bin）；2=超时

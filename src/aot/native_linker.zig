@@ -2446,6 +2446,23 @@ pub const NativeLinker = struct {
             \\    }
             \\}
             \\
+            \\/// ★AOT-CODEGEN-017 方案 C：`unset($GLOBALS[k])` —— 删除全局表项。
+            \\/// `$GLOBALS` 数组是 global_vars 的派生快照（syncGlobalsArray 每次读取重建），
+            \\/// 因此删表后下次读取自然不含该键，无需额外维护数组元素。
+            \\pub fn php_globals_unset_dynamic(key: runtime.Value) void {
+            \\    const s = key.toString(runtime.runtime_allocator) catch return;
+            \\    defer s.release(runtime.runtime_allocator);
+            \\    const data = s.data;
+            \\    var buf: [512]u8 = undefined;
+            \\    if (data.len + 1 > buf.len) return;
+            \\    buf[0] = '$';
+            \\    @memcpy(buf[1..data.len + 1], data);
+            \\    const name_str = runtime.PHPString.init(runtime.runtime_allocator, buf[0 .. data.len + 1]) catch return;
+            \\    const name_val = runtime.Value.initString(name_str);
+            \\    defer name_val.release(runtime.runtime_allocator);
+            \\    unsetGlobalVar(name_val) catch {};
+            \\}
+            \\
             \\pub fn getGlobalVarDynamic(name_val: runtime.Value) anyerror!runtime.Value {
             \\    const name_str = try name_val.toString(runtime.runtime_allocator);
             \\    defer name_str.release(runtime.runtime_allocator);
@@ -5192,6 +5209,8 @@ pub const NativeLinker = struct {
         .{ "isset", .{ .runtime_name = "php_isset", .needs_allocator = false } },
         .{ "php_isset_var", .{ .runtime_name = "php_isset_var", .needs_allocator = false } },
         .{ "php_global_unset_var", .{ .runtime_name = "php_global_unset_var", .needs_allocator = false } },
+        // ★AOT-CODEGEN-017 方案 C：unset($GLOBALS[k]) 同步删除全局表项
+        .{ "php_globals_unset_dynamic", .{ .runtime_name = "php_globals_unset_dynamic", .needs_allocator = false } },
         .{ "empty", .{ .runtime_name = "php_empty", .needs_allocator = false } },
         .{ "unset", .{ .runtime_name = "php_unset", .needs_allocator = true, .may_raise = false } },
 
@@ -27554,8 +27573,15 @@ pub const NativeLinker = struct {
                             const runtime_name = self.mapToRuntimeFunction(op.func_name);
                             const needs_alloc = self.functionNeedsAllocator(op.func_name);
 
-                            // 检查是否需要 allocator 参数
-                            if (needs_alloc) {
+                            // ★AOT-CODEGEN-017 方案 C：unset($GLOBALS[k]) 的全局表删除。
+                            //   函数定义在 main.zig 全局助手区（与 unsetGlobalVar 同文件），故不带 runtime. 前缀。
+                            if (std.mem.eql(u8, runtime_name, "php_globals_unset_dynamic")) {
+                                if (op.args.len > 0) {
+                                    try writer.writeAll("    php_globals_unset_dynamic(");
+                                    try self.writePhpValueExpr(writer, @as(std.meta.Tag(IR.Type), op.args[0].type_), op.args[0].id);
+                                    try writer.writeAll(");\n");
+                                }
+                            } else if (needs_alloc) {
                                 if (std.mem.eql(u8, runtime_name, "php_new_object_dynamic")) {
                                     // php_new_object_dynamic(class_name_val, ...args, allocator)
                                     // 第一个参数是类名Value，后面的参数打包为 []const Value

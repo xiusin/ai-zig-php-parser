@@ -124,16 +124,15 @@ PHP 的 `unset($v)` 只移除**这个符号**对对象的引用；对象是否�
 | 内存安全 | release 后 force 解引用已释放对象 ⇒ 潜在 UAF（ReleaseFast 无检测） |
 | 协程 | 协程内 unset 全局 + 外部持有 ⇒ 提前析构（P5） |
 
-## 四、关联发现（建议同单或拆单）
+## 四、关联发现（已由 AOT-CODEGEN-017 一期修复）
 
 PHP 中 `global $g; unset($g)` **只解除当前作用域的绑定，不删除全局变量**；
-AOT `unsetGlobalVar` 会 `fetchRemove` 删除全局表项。正例 P2 取证：
+AOT `unsetGlobalVar` 曾 `fetchRemove` 删除全局表项。正例 P2 取证：
 PHP `P2_fn_global_unique=[]`（全局仍在），AOT `[P2#2]`（已删除并析构）。
 
-⇒ 这是独立于 force 的 `global` 声明 unset 语义差异，建议：
-
-- 若修复方案涉及 `unsetGlobalVar` 的调用点分流（局部绑定 vs 全局删除），可一并在本单处理；
-- 否则拆 `AOT-CODEGEN-017`（`global` 声明 unset 只解绑局部引用）。
+⇒ 该差异已拆为 [AOT-CODEGEN-017](AOT-CODEGEN-017-unset-variable-scope-global-ownership.md)，
+一期（方案 A + C，2026-11-20）已修复：函数内 unset 不再触碰 `global_vars`。
+本单探针 `aot016_force_destruct_matrix.php` 的 `i.global_exists` 诊断行已随之对齐（PHP/AOT 均 1）。
 
 ## 五、修复方案候选
 
