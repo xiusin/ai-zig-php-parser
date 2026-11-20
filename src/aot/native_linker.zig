@@ -2438,10 +2438,11 @@ pub const NativeLinker = struct {
             \\        if (global_vars.fetchRemove(name)) |kv| {
             \\            runtime.runtime_allocator.free(kv.key);
             \\        }
-            \\        // PHP 语义：unset 应立即触发 __destruct（如果这是"逻辑"上的唯一引用）。
-            \\        // AOT 中寄存器可能额外持有实现层引用，导致 refcount > 0。
-            \\        // 这里显式触发一次 __destruct，然后等待真正的 refcount 归零时再清理内存。
-            \\        runtime.php_force_destruct_if_object(saved_val);
+            \\        // AOT-CODEGEN-016（方案 A）：不强制析构——PHP 语义是「引用计数归零才析构」，
+            \\        // 上面的 release 已归还全局表自身那份；仍有其他持有者（变量/数组/属性/闭包/
+            \\        // 引用别名/协程外层）时对象保持存活。此前的无条件 php_force_destruct_if_object
+            \\        // 会提前触发 __destruct；且 rc==1 时 release 已同步 deinit/释放内存，
+            \\        // 随后 force 解引用 obj.class_meta 属 UAF。
             \\    }
             \\}
             \\

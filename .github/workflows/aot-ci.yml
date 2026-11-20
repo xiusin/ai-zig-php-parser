@@ -5,8 +5,8 @@ name: AOT CI
 # 设计要点：
 #   1. 运行平台 macos-14（arm64）——与本地开发机同架构，协程 asm 后端/栈保护页
 #      只在同类平台上有验证意义；
-#   2. PR/push 走**协程冒烟分组**（21 枚代表性探针），控制在 ~30 分钟内；
-#   3. 全量 52 枚面板走 nightly（cron）或手动 workflow_dispatch 触发；
+#   2. PR/push 走**协程冒烟分组**（22 枚代表性探针），控制在 ~30 分钟内；
+#   3. 全量 53 枚面板走 nightly（cron）或手动 workflow_dispatch 触发；
 #   4. 允许失败重跑：脚本自带「0 字节产物重编一次」，CI 侧不再重复重试。
 
 on:
@@ -34,8 +34,8 @@ env:
   CO_PANEL_RUN_TIMEOUT: "30"
   UNINIT_COMPILE_TIMEOUT: "900"
   UNINIT_RUN_TIMEOUT: "30"
-  # 协程冒烟分组：选择/异常/GC/生命周期/抢占/容器析构 + 面板收尾（21 枚）
-  COROUTINE_SMOKE_ONLY: 'co_accept4|co_accept6|co_accept11|co_accept15|co_accept16|co_accept18|co_accept20|co_accept23|co_accept24|co_accept29|co_accept30|co_pingpong|co_fanin|co_join_order|co_probe_dtor|co_probe_exit|co_probe_mainsleep'
+  # 协程冒烟分组：选择/异常/GC/生命周期/抢占/容器析构/全局 unset 析构 + 面板收尾（22 枚）
+  COROUTINE_SMOKE_ONLY: 'co_accept4|co_accept6|co_accept11|co_accept15|co_accept16|co_accept18|co_accept20|co_accept23|co_accept24|co_accept29|co_accept30|aot016_force_destruct_matrix|co_pingpong|co_fanin|co_join_order|co_probe_dtor|co_probe_exit|co_probe_mainsleep'
 
 jobs:
   build-and-regress:
