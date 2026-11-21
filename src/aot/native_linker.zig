@@ -2256,6 +2256,18 @@ pub const NativeLinker = struct {
             \\        _ = const_val.retain();
             \\        return const_val;
             \\    }
+            \\    // ★P0：PHP 未限定常量回退——namespace 内 `DIRECTORY_SEPARATOR` 先查
+            \\    //   `Ns\DIRECTORY_SEPARATOR`，未命中再查全局 `DIRECTORY_SEPARATOR`。
+            \\    if (name.len > 0 and name[0] != '$') {
+            \\        if (std.mem.lastIndexOfScalar(u8, name, '\\')) |sep| {
+            \\            const base = name[sep + 1 ..];
+            \\            if (runtime.constants.get(base)) |const_val| {
+            \\                runtime.php_note_constant_access(base);
+            \\                _ = const_val.retain();
+            \\                return const_val;
+            \\            }
+            \\        }
+            \\    }
             \\    // ★F-95-d：裸标识符（不以 $ 开头）未命中常量 ⇒ PHP 8 `Error: Undefined constant`（未捕获即 fatal）
             \\    if (name.len > 0 and name[0] != '$') runtime.php_undefined_constant(name);
             \\    // 再查找全局变量表
@@ -2306,6 +2318,17 @@ pub const NativeLinker = struct {
             \\        _ = const_val.retain();
             \\        return const_val;
             \\    }
+            \\    // ★P0：命名空间常量回退（NoWarn 路径）
+            \\    if (name.len > 0 and name[0] != '$') {
+            \\        if (std.mem.lastIndexOfScalar(u8, name, '\\')) |sep| {
+            \\            const base = name[sep + 1 ..];
+            \\            if (runtime.constants.get(base)) |const_val| {
+            \\                runtime.php_note_constant_access(base);
+            \\                _ = const_val.retain();
+            \\                return const_val;
+            \\            }
+            \\        }
+            \\    }
             \\    if (!global_vars_initialized) return runtime.Value.initNull();
             \\    if (global_vars.get(name)) |value| {
             \\        // Ref 透明读取：foreach &$val 等场景下变量存储 Ref，读取时需解引用
@@ -2321,6 +2344,12 @@ pub const NativeLinker = struct {
             \\
             \\pub fn globalVarIsDefined(name: []const u8) bool {
             \\    if (runtime.constants.get(name) != null) return true;
+            \\    // ★P0：命名空间常量回退（与 getGlobalVar 同口径）
+            \\    if (name.len > 0 and name[0] != '$') {
+            \\        if (std.mem.lastIndexOfScalar(u8, name, '\\')) |sep| {
+            \\            if (runtime.constants.get(name[sep + 1 ..]) != null) return true;
+            \\        }
+            \\    }
             \\    if (!global_vars_initialized) return false;
             \\    return global_vars.get(name) != null;
             \\}
@@ -3895,21 +3924,28 @@ pub const NativeLinker = struct {
 
     /// 生成类注册代码
     fn generateClassRegistration(self: *Self, writer: anytype, ir_module: *const IR.Module) !void {
-        var class_count: usize = 0;
-        var class_names: [64][]const u8 = undefined; // 完整类名（用于注册）
-        var class_short_names: [64][]const u8 = undefined; // 短名（用于变量名）
-        var type_def_idx: [64]?usize = @splat(null);
+        // ★P0：类注册不再限制 64 个——原固定数组会让第 65 个及之后的类静默丢失
+        //   （Laravel vendor 约 3900 个类，旧上限只能覆盖 1.6%）。改用动态列表。
+        var class_names_list: std.ArrayListUnmanaged([]const u8) = .empty; // 完整类名（用于注册）
+        defer class_names_list.deinit(self.allocator);
+        var class_short_names_list: std.ArrayListUnmanaged([]const u8) = .empty; // 短名（用于变量名）
+        defer class_short_names_list.deinit(self.allocator);
+        var type_def_idx_list: std.ArrayListUnmanaged(?usize) = .empty;
+        defer type_def_idx_list.deinit(self.allocator);
 
         for (ir_module.types.items, 0..) |td_ptr, idx| {
             const td = td_ptr.*;
             // 收集所有类型：class, interface, trait, enum
             if (td.kind != .class and td.kind != .@"enum" and td.kind != .interface and td.kind != .trait) continue;
-            if (class_count >= 64) break;
-            class_names[class_count] = td.name;
-            class_short_names[class_count] = getLastPartOfClassName(td.name);
-            type_def_idx[class_count] = idx;
-            class_count += 1;
+            try class_names_list.append(self.allocator, td.name);
+            try class_short_names_list.append(self.allocator, getLastPartOfClassName(td.name));
+            try type_def_idx_list.append(self.allocator, idx);
         }
+
+        const class_names = class_names_list.items;
+        const class_short_names = class_short_names_list.items;
+        const type_def_idx = type_def_idx_list.items;
+        const class_count: usize = class_names.len;
 
         if (class_count == 0) {
             try writer.writeAll(
@@ -4246,7 +4282,7 @@ pub const NativeLinker = struct {
                 // link 面全部站点走 runtime.runtime_allocator ⇒ 形参 allocator 对 Zig 0.16 属未用，显式丢弃
                 try writer.print("fn __classLink_{d}(allocator: std.mem.Allocator) !void {{\n    _ = allocator;\n", .{cur_tdi});
             }
-            try self.emitClassLinkBody(writer, ir_module, ci, &class_names, &class_short_names, &type_def_idx);
+            try self.emitClassLinkBody(writer, ir_module, ci, class_names, class_short_names, type_def_idx);
             try writer.writeAll("}\n");
         }
 
@@ -4283,20 +4319,32 @@ pub const NativeLinker = struct {
             if (!has_static) continue;
 
             const tname = td.name;
+            const escaped_tname = try self.escapeString(tname);
+            defer self.allocator.free(escaped_tname);
             // AOT-CODEGEN-012：同名 trait 重复声明 ⇒ 跳过 meta 构建，仅发 Redeclare 调用
             if (emitted_trait_names.contains(tname)) {
                 const escaped_tf2 = try self.escapeString(td.location.file);
                 defer self.allocator.free(escaped_tf2);
-                try writer.print("    try runtime.registerClassRedeclare(\"{s}\", \"{s}\", {d});\n", .{ tname, escaped_tf2, td.location.line });
+                try writer.print("    try runtime.registerClassRedeclare(\"{s}\", \"{s}\", {d});\n", .{ escaped_tname, escaped_tf2, td.location.line });
                 continue;
             }
             try emitted_trait_names.put(tname, {});
-            try writer.print("    const trait_{s}_meta = try runtime.ClassMeta.init(allocator, \"{s}\");\n", .{ tname, tname });
+            // ★P0：trait 变量名不能直接嵌完整类名（含命名空间反斜杠，Zig 标识符非法）。
+            //   生成 Zig 标识符时把非字母数字字符替换为 '_'；注册名仍用完整 tname。
+            const trait_ident = blk_ident: {
+                const buf = try self.allocator.alloc(u8, tname.len);
+                for (tname, 0..) |ch, i| {
+                    buf[i] = if (std.ascii.isAlphanumeric(ch) or ch == '_') ch else '_';
+                }
+                break :blk_ident buf;
+            };
+            defer self.allocator.free(trait_ident);
+            try writer.print("    const trait_{s}_meta = try runtime.ClassMeta.init(allocator, \"{s}\");\n", .{ trait_ident, escaped_tname });
 
             for (td.properties) |prop| {
                 if (!prop.is_static) continue;
                 const is_public = prop.visibility == .public;
-                try writer.print("    try trait_{s}_meta.addProperty(.{{ .name = \"{s}\", .default_value = ", .{ tname, prop.name });
+                try writer.print("    try trait_{s}_meta.addProperty(.{{ .name = \"{s}\", .default_value = ", .{ trait_ident, prop.name });
                 if (prop.default_value) |dv| {
                     switch (dv.op) {
                         .const_int => |v| try writer.print("runtime.Value.initInt({d})", .{v}),
@@ -4316,7 +4364,7 @@ pub const NativeLinker = struct {
                 }
                 try writer.print(", .is_static = true, .is_public = {}, .is_readonly = false }});\n", .{is_public});
 
-                try writer.print("    try trait_{s}_meta.setStaticProperty(\"{s}\", ", .{ tname, prop.name });
+                try writer.print("    try trait_{s}_meta.setStaticProperty(\"{s}\", ", .{ trait_ident, prop.name });
                 if (prop.default_value) |dv| {
                     switch (dv.op) {
                         .const_int => |v| try writer.print("runtime.Value.initInt({d})", .{v}),
@@ -4343,7 +4391,7 @@ pub const NativeLinker = struct {
             //   仅在缺失时注册（正常路径不会进入），同时保留本块为 trait 方法准备的静态属性元数据。
             const escaped_tf = try self.escapeString(td.location.file);
             defer self.allocator.free(escaped_tf);
-            try writer.print("    if (runtime.findClass(\"{s}\") == null) try runtime.registerClassWithLocation(trait_{s}_meta, \"{s}\", {d});\n", .{ tname, tname, escaped_tf, td.location.line });
+            try writer.print("    if (runtime.findClass(\"{s}\") == null) try runtime.registerClassWithLocation(trait_{s}_meta, \"{s}\", {d});\n", .{ escaped_tname, trait_ident, escaped_tf, td.location.line });
         }
 
         // 后段：早绑定类的 link 调用（dup 类的 meta fn 仅含 Redeclare，Fatal 不返回 ⇒ 无 link 面）
@@ -4420,9 +4468,9 @@ pub const NativeLinker = struct {
         writer: anytype,
         ir_module: *const IR.Module,
         ci: usize,
-        class_names: *const [64][]const u8,
-        class_short_names: *const [64][]const u8,
-        type_def_idx: *const [64]?usize,
+        class_names: []const []const u8,
+        class_short_names: []const []const u8,
+        type_def_idx: []const ?usize,
     ) !void {
         // 初始化类常量
         if (type_def_idx[ci]) |tdi| {
@@ -4751,6 +4799,8 @@ pub const NativeLinker = struct {
         .{ "define", bi(.{ .runtime_name = "php_define", .needs_allocator = true }) },
         .{ "defined", bi(.{ .runtime_name = "php_defined", .needs_allocator = false }) },
         .{ "constant", bi(.{ .runtime_name = "php_constant_get", .needs_allocator = true }) },
+        .{ "getenv", bi(.{ .runtime_name = "php_getenv", .needs_allocator = true, .handler_params = 2, .optional_defaults = &.{ "runtime.Value.initNull()", "runtime.Value.initBool(false)" } }) },
+        .{ "putenv", bi(.{ .runtime_name = "php_putenv", .needs_allocator = true }) },
         .{ "get_defined_constants", bi(.{ .runtime_name = "php_get_defined_constants", .needs_allocator = true, .handler_params = 1, .optional_defaults = &.{"runtime.Value.initNull()"} }) },
 
         .{ "class_exists", bi(.{ .runtime_name = "php_class_exists", .needs_allocator = true, .handler_params = 2, .optional_defaults = &.{"runtime.Value.initBool(true)"} }) },
@@ -5053,7 +5103,7 @@ pub const NativeLinker = struct {
         .{ "array_product", bi(.{ .runtime_name = "php_array_product", .needs_allocator = false }) },
         .{ "array_search", bi(.{ .runtime_name = "php_array_search", .needs_allocator = false }) },
         .{ "array_reverse", bi(.{ .runtime_name = "php_array_reverse", .needs_allocator = true }) },
-        .{ "array_unique", bi(.{ .runtime_name = "php_array_unique", .needs_allocator = true }) },
+        .{ "array_unique", bi(.{ .runtime_name = "php_array_unique", .needs_allocator = true, .handler_params = 2, .optional_defaults = &.{"runtime.Value.initInt(0)"} }) },
         .{ "array_flip", bi(.{ .runtime_name = "php_array_flip", .needs_allocator = true }) },
         .{ "array_combine", bi(.{ .runtime_name = "php_array_combine", .needs_allocator = true }) },
         .{ "array_pad", bi(.{ .runtime_name = "php_array_pad", .needs_allocator = true }) },
@@ -5321,6 +5371,7 @@ pub const NativeLinker = struct {
         // 多字节字符串函数
         .{ "mb_strlen", bi(.{ .runtime_name = "php_mb_strlen", .needs_allocator = false }) },
         .{ "mb_substr", bi(.{ .runtime_name = "php_mb_substr", .needs_allocator = false }) },
+        .{ "mb_split", bi(.{ .runtime_name = "php_mb_split", .needs_allocator = true, .handler_params = 3, .optional_defaults = &.{"runtime.Value.initInt(-1)"} }) },
         .{ "mb_strtoupper", bi(.{ .runtime_name = "php_mb_strtoupper", .needs_allocator = false }) },
         .{ "mb_strtolower", bi(.{ .runtime_name = "php_mb_strtolower", .needs_allocator = false }) },
         .{ "mb_detect_encoding", bi(.{ .runtime_name = "php_mb_detect_encoding", .needs_allocator = true }) },
@@ -5364,7 +5415,7 @@ pub const NativeLinker = struct {
         .{ "stripslashes", bi(.{ .runtime_name = "php_stripslashes", .needs_allocator = true }) },
 
         // URL/网络
-        .{ "http_build_query", bi(.{ .runtime_name = "php_http_build_query", .needs_allocator = true }) },
+        .{ "http_build_query", bi(.{ .runtime_name = "php_http_build_query", .needs_allocator = true, .handler_params = 4, .optional_defaults = &.{ "runtime.Value.initNull()", "runtime.Value.initNull()", "runtime.Value.initInt(1)" } }) },
         // ★批次十五：第二参 by-ref 登记（IR make_ref 静默读 ⇒ 未定义 $out 不告警；模板替换式写 cell）
         .{ "parse_str", bi(.{ .runtime_name = "php_parse_str", .needs_allocator = true, .ref_params = &[_]u8{1} }) },
 
@@ -5420,6 +5471,8 @@ pub const NativeLinker = struct {
         .{ "php_object_isset", bi(.{ .runtime_name = "php_object_isset", .needs_allocator = false, .may_raise = true }) },
         .{ "php_object_empty", bi(.{ .runtime_name = "php_object_empty", .needs_allocator = false, .may_raise = true }) },
         .{ "php_array_isset", bi(.{ .runtime_name = "php_array_isset", .needs_allocator = false, .may_raise = true }) },
+        // ★P0 include/require 静态闭环：动态路径运行到此处抛 Error（编译期仅告警）。
+        .{ "php_include_dynamic_unsupported", bi(.{ .runtime_name = "php_include_dynamic_unsupported", .needs_allocator = true, .may_raise = true }) },
         .{ "php_isset_static_property", bi(.{ .runtime_name = "php_isset_static_property", .needs_allocator = false, .may_raise = false }) },
         .{ "php_empty_static_property", bi(.{ .runtime_name = "php_empty_static_property", .needs_allocator = false, .may_raise = false }) },
         .{ "php_empty_var", bi(.{ .runtime_name = "php_empty_var", .needs_allocator = false, .may_raise = false }) },
@@ -8110,6 +8163,14 @@ pub const NativeLinker = struct {
         self.current_alloca_regs = alloca_regs;
         defer self.current_alloca_regs = prev_alloca_regs;
 
+        // ★P0：AST-direct 仅用于无异常处理器的函数（调用点 :21192 已门控），
+        //   此处必须清空可能从上一函数泄漏的 state-machine handler；
+        //   否则 emitThrowSiteRouting 会发 `current_block = N; continue;`，
+        //   而 AST-direct 函数没有 current_block 声明 ⇒ Zig 编译失败。
+        const prev_exception_handler = self.current_exception_handler;
+        self.current_exception_handler = null;
+        defer self.current_exception_handler = prev_exception_handler;
+
         // 注意：不保存/恢复 return_generated，让调用者根据返回值判断是否需要 fallback return
 
         // 已处理的块索引集合
@@ -9419,7 +9480,16 @@ pub const NativeLinker = struct {
                         // generateIfFromLabels 路径（后者因 cond_br 源块已被
                         // processed 而生成 if(true)，导致 then 分支无条件执行）。
                         const nested_then_blk = func.blocks.items[nti];
-                        try processed.put(nti, {});
+                        // ★P0：logical_merge_（||/&& 短路合并块）的终止符是两条边
+                        //   汇合后的**公共延续**（`if (merge) { … }`），不属于 then 臂。
+                        //   此处只物化 then 边的 PHI，块保持未处理，交外层行走在本
+                        //   if/else 闭合后按正确缩进发射。否则延续被嵌进 A 为真的
+                        //   分支：`if (is_float($k) || is_null($k)) { $k = (string)$k; }`
+                        //   之后的语句整体只在 is_float 为真时执行，is_null 路径落到
+                        //   函数尾返回 null（实测 Arr::exists 恒 null ⇒ Arr::get 空）。
+                        const nested_then_is_logical_merge =
+                            std.mem.startsWith(u8, nested_then_blk.label, "logical_merge_");
+                        if (!nested_then_is_logical_merge) try processed.put(nti, {});
                         for (nested_then_blk.instructions.items, 0..) |inst, q4_iidx_9010| {
                             try writer.writeAll(then_indent);
                             try self.generateInstructionTracked(writer.list, inst, nested_then_blk, q4_iidx_9010);
@@ -9447,6 +9517,7 @@ pub const NativeLinker = struct {
                         }
                         // 处理 then 块终止符
                         if (nested_then_blk.terminator) |nt| {
+                            if (!nested_then_is_logical_merge) {
                             switch (nt) {
                                 .ret => |ret_val| {
                                     if (cleanup_regs.len > 0) {
@@ -9539,12 +9610,17 @@ pub const NativeLinker = struct {
                                                 // 在 if/else 闭合后由外层统一发射。
                                                 const saved_defer_ah = self.defer_loop_fallthrough;
                                                 if (nested_else_idx != null) self.defer_loop_fallthrough = true;
+                                                // ★P0：循环块常乱序排在当前 if 臂的 merge 之后
+                                                //  （`if (A) { foreach ... }` 的 merge 在 foreach 之前），
+                                                //   本 handler 的 end_idx 只是外层臂范围，可能小于循环头下标。
+                                                //   循环生成器需要全函数范围查找 body/cleanup/exit。
+                                                const loop_dispatch_end = func.blocks.items.len;
                                                 if (ah_is_foreach) {
-                                                    _ = try self.generateForeachFromLabels(writer, func, hi, end_idx, cleanup_regs, processed, loop_label_counter, then_indent);
+                                                    _ = try self.generateForeachFromLabels(writer, func, hi, loop_dispatch_end, cleanup_regs, processed, loop_label_counter, then_indent);
                                                 } else if (ah_is_for) {
-                                                    _ = try self.generateForFromLabels(writer, func, hi, end_idx, cleanup_regs, processed, loop_label_counter, then_indent);
+                                                    _ = try self.generateForFromLabels(writer, func, hi, loop_dispatch_end, cleanup_regs, processed, loop_label_counter, then_indent);
                                                 } else {
-                                                    _ = try self.generateWhileFromLabels(writer, func, hi, end_idx, cleanup_regs, processed, loop_label_counter, then_indent);
+                                                    _ = try self.generateWhileFromLabels(writer, func, hi, loop_dispatch_end, cleanup_regs, processed, loop_label_counter, then_indent);
                                                 }
                                                 self.defer_loop_fallthrough = saved_defer_ah;
                                                 // 循环出口正是本 if 的 else 延续块：本臂末尾须
@@ -9940,14 +10016,85 @@ pub const NativeLinker = struct {
                                             }
                                         }
                                     }
+                                    // ★P0：嵌套 if 的 then/else 未被上述专用形态消费时
+                                    //   （典型 `if (A) { if (B) { throw; } C; }`：内层 else
+                                    //   为独立 if_merge_ 且 then 以 throw 终止），按通用
+                                    //   if/else 内联发射，避免嵌套块乱序排在 merge 之后失联。
+                                    if (g_then_idx) |gti_fb| {
+                                        if (!processed.contains(gti_fb)) {
+                                            var gei_fb: ?usize = null;
+                                            for (0..func.blocks.items.len) |fbi| {
+                                                if (func.blocks.items[fbi] == g_cb.else_block) {
+                                                    gei_fb = fbi;
+                                                    break;
+                                                }
+                                            }
+                                            if (gei_fb) |gei| {
+                                                if (!processed.contains(gei)) {
+                                                    try processed.put(gti_fb, {});
+                                                    try processed.put(gei, {});
+                                                    try writer.print("{s}if (", .{then_indent});
+                                                    try self.writeConditionExpr(writer, g_cb.cond.id, g_cb.cond.type_);
+                                                    try writer.print(") {{\n", .{});
+                                                    const fb_indent = try std.fmt.allocPrint(self.allocator, "{s}    ", .{then_indent});
+                                                    defer self.allocator.free(fb_indent);
+                                                    const gtb_fb = func.blocks.items[gti_fb];
+                                                    for (gtb_fb.instructions.items, 0..) |inst, q4_iidx_fb1| {
+                                                        try writer.writeAll(fb_indent);
+                                                        try self.generateInstructionTracked(writer.list, inst, gtb_fb, q4_iidx_fb1);
+                                                    }
+                                                    if (gtb_fb.terminator) |gtt_fb| {
+                                                        switch (gtt_fb) {
+                                                            .ret => |rv_fb| {
+                                                                try self.writeCleanupExcludingReturn(writer, cleanup_regs, rv_fb, fb_indent);
+                                                                if (rv_fb) |reg_fb| {
+                                                                    try self.writeReturnStmt(writer, reg_fb.id, self.isAllocaReg(reg_fb.id), fb_indent);
+                                                                } else {
+                                                                    try writer.print("{s}return runtime.Value.initNull();\n", .{fb_indent});
+                                                                }
+                                                                self.return_generated = true;
+                                                            },
+                                                            .throw => |tr_fb| try self.writeThrowTerminator(writer, tr_fb, cleanup_regs, fb_indent),
+                                                            .br => |brt_fb| try self.materializeEdgePhi(writer, brt_fb, gtb_fb, fb_indent),
+                                                            else => {},
+                                                        }
+                                                    }
+                                                    try writer.print("{s}}} else {{\n", .{then_indent});
+                                                    const geb_fb = func.blocks.items[gei];
+                                                    for (geb_fb.instructions.items, 0..) |inst, q4_iidx_fb2| {
+                                                        try writer.writeAll(fb_indent);
+                                                        try self.generateInstructionTracked(writer.list, inst, geb_fb, q4_iidx_fb2);
+                                                    }
+                                                    if (geb_fb.terminator) |get_fb| {
+                                                        switch (get_fb) {
+                                                            .ret => |rv_fb| {
+                                                                try self.writeCleanupExcludingReturn(writer, cleanup_regs, rv_fb, fb_indent);
+                                                                if (rv_fb) |reg_fb| {
+                                                                    try self.writeReturnStmt(writer, reg_fb.id, self.isAllocaReg(reg_fb.id), fb_indent);
+                                                                } else {
+                                                                    try writer.print("{s}return runtime.Value.initNull();\n", .{fb_indent});
+                                                                }
+                                                                self.return_generated = true;
+                                                            },
+                                                            .throw => |tr_fb| try self.writeThrowTerminator(writer, tr_fb, cleanup_regs, fb_indent),
+                                                            .br => |brt_fb| try self.materializeEdgePhi(writer, brt_fb, geb_fb, fb_indent),
+                                                            else => {},
+                                                        }
+                                                    }
+                                                    try writer.print("{s}}}\n", .{then_indent});
+                                                }
+                                            }
+                                        }
+                                    }
                                 },
                                 else => {},
+                            }
                             }
                         }
                         // 限制范围以排除 else 块（&& 的 logical_merge_），
                         // 在 then 块处理完毕后消解 PHI，再在 if/else 之后处理 merge 块
                         const then_end = nested_else_idx orelse end_idx;
-                        if (nti + 1 < then_end) {
+                        if (!nested_then_is_logical_merge and nti + 1 < then_end) {
                             try self.generateLabelDrivenBlockRange(writer, func, nti + 1, then_end, cleanup_regs, processed, loop_label_counter, then_indent);
                         }
                         // 消解 PHI：在 then 分支中，PHI incoming 来自 then 块
@@ -20858,7 +21005,12 @@ pub const NativeLinker = struct {
         // Step 9: 合并 then/else 返回状态并恢复标志
         // 仅当两个分支都返回/break 时，return_generated/break_generated 才为 true
         // 没有 else 块时，else 路径可达，return_generated/break_generated 必须为 false
-        if (else_idx != null) {
+        // ★P0：else_idx == merge_idx 表示 if-without-else（假边直落共享 merge），
+        //   此时 then 的 return 不代表 if 之后不可达，必须按“无 else”复位标志；
+        //   否则 return_generated 泄漏会让后续 foreach/语句被行走器整段跳过，
+        //   留下 foreach_cond_N 未处理 ⇒ AstDirectGenerationFailed。
+        const has_real_else = if (else_idx) |ei| (merge_idx == null or ei != merge_idx.?) else false;
+        if (has_real_else) {
             self.return_generated = then_returned and self.return_generated;
             self.break_generated = then_breaked and self.break_generated;
         } else {
@@ -22661,8 +22813,21 @@ pub const NativeLinker = struct {
                     // 引用参数：生成initRef
                     const arg_type = @as(std.meta.Tag(IR.Type), arg.type_);
                     if (arg_type == .ptr) {
-                        // 已经是指针
-                        if (self.isRefParamAlloca(arg.id)) {
+                        // ★P0：引用形参经 alloca 中转（store ref_ptr → load）后，load 结果
+                        //   在生成码侧是 Value 而不是 Zig 指针；直接 initRef(reg_N) 会
+                        //   触发 `expected '*Value', found 'Value'`。回溯 load→alloca→store
+                        //   源寄存器，若源是 Zig 指针则直接传递原引用槽。
+                        const forwarded_ref: ?usize = blk_fwd: {
+                            const load_to_alloca = self.current_load_to_alloca orelse break :blk_fwd null;
+                            const alloca_id = load_to_alloca.get(arg.id) orelse break :blk_fwd null;
+                            const store_map = self.current_store_ptr_value orelse break :blk_fwd null;
+                            const src_id = store_map.get(alloca_id) orelse break :blk_fwd null;
+                            if (!self.isPointerReg(src_id) and !self.isRefParamAlloca(src_id)) break :blk_fwd null;
+                            break :blk_fwd src_id;
+                        };
+                        if (forwarded_ref) |src_id| {
+                            try writer.print("runtime.Value.initRef(reg_{d})", .{src_id});
+                        } else if (self.isRefParamAlloca(arg.id)) {
                             // ref_param_alloca: reg 为 **Value，storage 为 *Value
                             // reg_X.* 直接就是 *Value，用它作为 initRef 的参数
                             try writer.print("runtime.Value.initRef(reg_{d}.*)", .{arg.id});

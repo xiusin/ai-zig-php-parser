@@ -4670,6 +4670,19 @@ pub const IROptimizer = struct {
         if (term != .br) return false;
 
         const target = term.br;
+
+        // ★P0（短三元 elvis 真值边）：零指令的 ternary_then_ 中转块是 `$a ?: $b`
+        // 真值边的语义锚点。若移除，cond_br 真边直落带 PHI 的 merge（then==merge），
+        // AST-direct 的臂尾发射器（嵌套 cond_br / if_merge_ cond_br 分支）会把 merge
+        // 的无守卫 ret 内联进该臂：三元条件判断与 else 臂整体丢失，merge 寄存器保持
+        // null（实测 Application::storagePath 的 `$this->storagePath ?: $_ENV[...]`
+        // 返回空串并误读缺失键告警）。目标含 PHI 时保留该块；无 PHI 的纯跳转仍可移除。
+        if (std.mem.startsWith(u8, block.label, "ternary_then_")) {
+            for (target.instructions.items) |target_inst| {
+                if (target_inst.op == .phi) return false;
+            }
+        }
+
         // std.debug.print("  Removing trampoline block_{d} ({s}) -> block_{d} ({s})\n", .{ block.index, block.label, target.index, target.label });
 
         for (block.predecessors.items) |pred| {

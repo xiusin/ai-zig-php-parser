@@ -118,8 +118,8 @@ pub const MultiFileCompiler = struct {
 
         // 2. 编译每个文件
         var files_compiled: usize = 0;
-        for (compile_order) |file_path| {
-            const success = try self.compileFile(file_path);
+        for (compile_order, 0..) |file_path, file_idx| {
+            const success = try self.compileFile(file_path, file_idx);
             if (!success) {
                 return MultiFileCompileResult{
                     .success = false,
@@ -136,7 +136,14 @@ pub const MultiFileCompiler = struct {
             std.debug.print("Merging IR modules...\n", .{});
         }
 
-        try self.mergeModules();
+        // ★P0：静态 include 语义下，各文件 __main__ 会在入口前按序执行以登记延迟类；
+        //   仅按 require 图的拓扑序不够（无静态 require 的类文件顺序来自哈希表），
+        //   必须再按跨文件 parent/interface/trait 依赖排序，否则子类先于接口登记
+        //   ⇒ 运行期 "Interface ... not found"。
+        const ordered_files = try self.orderFilesByTypeDependencies(compile_order);
+        defer self.allocator.free(ordered_files);
+
+        try self.mergeModules(ordered_files);
 
         // 4. 生成输出
         if (self.options.verbose) {
@@ -154,7 +161,7 @@ pub const MultiFileCompiler = struct {
     }
 
     /// 编译单个文件
-    fn compileFile(self: *Self, file_path: []const u8) !bool {
+    fn compileFile(self: *Self, file_path: []const u8, file_idx: usize) !bool {
         if (self.options.verbose) {
             std.debug.print("  Compiling: {s}\n", .{file_path});
         }
@@ -212,6 +219,22 @@ pub const MultiFileCompiler = struct {
             return false;
         };
 
+        // ★P0：parser 的语法错误可能记录在 context.errors 而不抛错。
+        //   此前多文件路径未检查该列表，导致 Container.php 这类文件解析失败后
+        //   仍被当作成功编译（生成空/残缺 AST，运行期类缺失）。与单文件入口对齐：非
+        //   Deprecated 诊断即视为解析失败。
+        var parse_error_count: usize = 0;
+        for (context.errors.items) |err_item| {
+            if (err_item.is_deprecated) continue;
+            parse_error_count += 1;
+            self.diagnostics.reportError(
+                .{ .file = file_path },
+                "parse error: {s}",
+                .{err_item.msg},
+            );
+        }
+        if (parse_error_count > 0) return false;
+
         // 构建字符串表
         var string_table = try std.ArrayList([]const u8).initCapacity(self.allocator, 0);
         defer string_table.deinit(self.allocator); // 只释放容器，不释放内容（所有权转移给ir_module）
@@ -225,6 +248,10 @@ pub const MultiFileCompiler = struct {
         // 创建临时 options，设置不链接（只生成 IR）
         var temp_options = self.options;
         temp_options.link_executable = false;
+        // ★P0：每个文件分配独立的匿名类编号段（每文件 10 万容量），
+        //   避免 `anonymous_class_0` 跨文件重名触发运行期 redeclare Fatal。
+        temp_options.anon_class_id_base = @intCast(file_idx * 100_000);
+        temp_options.multi_file_aot = true;
 
         const aot_compiler = try CompilerMod.AOTCompiler.init(self.allocator, self.io, temp_options);
 
@@ -267,8 +294,121 @@ pub const MultiFileCompiler = struct {
         return true;
     }
 
+    /// ★P0：按跨文件类型依赖（parent/interfaces/traits）对编译顺序做稳定拓扑排序。
+    ///   入口文件固定放最后；无依赖文件保持 compile_order 中的相对顺序；
+    ///   检测到环时按 compile_order 追加剩余文件（不让排序本身阻塞编译）。
+    fn orderFilesByTypeDependencies(
+        self: *Self,
+        compile_order: []const []const u8,
+    ) ![]const []const u8 {
+        if (compile_order.len <= 2) {
+            return self.allocator.dupe([]const u8, compile_order);
+        }
+        const root_file = compile_order[compile_order.len - 1];
+
+        // 类名 → 定义文件
+        var type_owner = std.StringHashMap([]const u8).init(self.allocator);
+        defer type_owner.deinit();
+        for (compile_order) |file_path| {
+            const file_result = self.compiled_files.get(file_path) orelse continue;
+            if (!file_result.success) continue;
+            const module = file_result.aot_compiler.ir_module orelse continue;
+            for (module.types.items) |td_ptr| {
+                const td = td_ptr.*;
+                if (td.kind != .class and td.kind != .interface and td.kind != .trait and td.kind != .@"enum") continue;
+                if (!type_owner.contains(td.name)) {
+                    try type_owner.put(td.name, file_path);
+                }
+            }
+        }
+
+        var indegree = std.StringHashMap(usize).init(self.allocator);
+        defer indegree.deinit();
+        var dependents = std.StringHashMap(std.ArrayListUnmanaged([]const u8)).init(self.allocator);
+        defer {
+            var dit = dependents.valueIterator();
+            while (dit.next()) |list| list.deinit(self.allocator);
+            dependents.deinit();
+        }
+
+        for (compile_order) |file_path| {
+            try indegree.put(file_path, 0);
+        }
+        for (compile_order) |file_path| {
+            const file_result = self.compiled_files.get(file_path) orelse continue;
+            if (!file_result.success) continue;
+            const module = file_result.aot_compiler.ir_module orelse continue;
+            for (module.types.items) |td_ptr| {
+                const td = td_ptr.*;
+                var deps: [3][]const []const u8 = undefined;
+                deps[0] = if (td.parent) |p| &[_][]const u8{p} else &[_][]const u8{};
+                deps[1] = td.interfaces;
+                deps[2] = td.traits;
+                for (deps) |dep_names| {
+                    for (dep_names) |dep_name| {
+                        const owner = type_owner.get(dep_name) orelse continue;
+                        if (std.mem.eql(u8, owner, file_path)) continue;
+                        const gop = try dependents.getOrPut(owner);
+                        if (!gop.found_existing) gop.value_ptr.* = .empty;
+                        try gop.value_ptr.append(self.allocator, file_path);
+                        const cur = indegree.get(file_path) orelse 0;
+                        try indegree.put(file_path, cur + 1);
+                    }
+                }
+            }
+        }
+
+        var queue: std.ArrayListUnmanaged([]const u8) = .empty;
+        defer queue.deinit(self.allocator);
+        var result: std.ArrayListUnmanaged([]const u8) = .empty;
+        defer result.deinit(self.allocator);
+        var in_result = std.StringHashMap(void).init(self.allocator);
+        defer in_result.deinit();
+
+        for (compile_order[0 .. compile_order.len - 1]) |file_path| {
+            if ((indegree.get(file_path) orelse 0) == 0) {
+                try queue.append(self.allocator, file_path);
+            }
+        }
+        var qi: usize = 0;
+        while (qi < queue.items.len) : (qi += 1) {
+            const file_path = queue.items[qi];
+            if (in_result.contains(file_path)) continue;
+            try in_result.put(file_path, {});
+            try result.append(self.allocator, file_path);
+            if (dependents.get(file_path)) |list| {
+                for (list.items) |dep_file| {
+                    if (std.mem.eql(u8, dep_file, root_file)) continue;
+                    if (indegree.getPtr(dep_file)) |deg| {
+                        if (deg.* > 0) deg.* -= 1;
+                        if (deg.* == 0) try queue.append(self.allocator, dep_file);
+                    }
+                }
+            }
+        }
+        // 环或遗漏：按原顺序补齐（入口最后）
+        for (compile_order[0 .. compile_order.len - 1]) |file_path| {
+            if (!in_result.contains(file_path)) {
+                try in_result.put(file_path, {});
+                try result.append(self.allocator, file_path);
+            }
+        }
+        try result.append(self.allocator, root_file);
+        return result.toOwnedSlice(self.allocator);
+    }
+
+    /// ★P0 include/require 单元：被包含文件在合并后的顶层函数与 once 语义元数据。
+    const FileUnit = struct {
+        path: []const u8,
+        main_name: []const u8,
+        once_name: []const u8,
+        flag_name: []const u8,
+        referenced: bool = false,
+        once_used: bool = false,
+    };
+
     /// 合并所有模块
-    fn mergeModules(self: *Self) !void {
+    fn mergeModules(self: *Self, compile_order: []const []const u8) !void {
         // 创建合并后的模块
         const merged = try self.allocator.create(IR.Module);
         merged.* = IR.Module.init(self.allocator, "merged", "merged.php");
@@ -278,23 +418,23 @@ pub const MultiFileCompiler = struct {
         var seen_func_names = std.StringHashMap(void).init(self.allocator);
         defer seen_func_names.deinit();
 
-        // 多文件下每个文件的顶层代码都会各自生成 __main__，需要去重。
-        // 编译顺序为依赖优先（被 require 文件先）、根文件最后。
-        // 根文件仅含 require 时其 __main__ 为空（require 在编译期处理），应跳过空副本。
-        // 若空副本在前、非空版本在后则用非空版本覆盖，保证入口为真实逻辑。
-        var main_slot: ?usize = null;  // 已合并 __main__ 在 merged.functions 中的索引
-        var main_is_empty = false;     // 已合并 __main__ 是否为空（0 指令）
-        var main_skip = false;         // 本函数是否为被跳过的重复 __main__
-        var main_replace_slot: ?usize = null; // 需覆盖的旧空 __main__ 索引
+        // ★P0：多文件下每个文件顶层都会生成 __main__。原实现按“首个非空 main”
+        //   选入口，包含文件的 class_decl 指令会让其 main 非空 ⇒ 真正的入口 main
+        //   被当成重复丢弃（Container 切片运行无输出）。现在：
+        //   - 根文件（编译序最后）的 __main__ 保留为程序入口；
+        //   - 其余文件的 __main__ 改名 __aot_file_main_N，并在入口 main 前顺序调用，
+        //     使被 require 文件的顶层 class_decl/常量/别名等副作用按依赖序执行。
+        const root_file_path = if (compile_order.len > 0) compile_order[compile_order.len - 1] else "";
+        var file_units: std.ArrayListUnmanaged(FileUnit) = .empty;
+        defer file_units.deinit(self.allocator);
 
-        // 合并所有文件的 IR
-        var file_idx: usize = 0;
-        var it = self.compiled_files.iterator();
-        while (it.next()) |entry| {
-            const file_result = entry.value_ptr;
+        // 按依赖优先顺序合并（被 require 文件先、根文件最后），保证类型/块顺序确定。
+        for (compile_order, 0..) |file_path, file_idx| {
+            const file_result = self.compiled_files.get(file_path) orelse continue;
             if (!file_result.success) continue;
 
             const source_module = file_result.aot_compiler.ir_module orelse continue;
+            const is_root_file = std.mem.eql(u8, file_path, root_file_path);
 
             // 创建字符串索引映射
             var string_index_map = std.AutoHashMap(usize, usize).init(self.allocator);
@@ -322,41 +462,75 @@ pub const MultiFileCompiler = struct {
             // 用于后续回溯更新 const_string 中的箭头函数/闭包名引用
             const func_start_idx = merged.functions.items.len;
 
+            // ★P0：本文件类型定义在 merged.types 中的起始下标。
+            //   `.class_decl` 指令载荷是**源模块**的 types 下标；多文件合并时各文件
+            //   下标都从 0 开始，不重映射就会生成 `__classDecl_0` 而实际函数是
+            //   `__classDecl_N`（N 为合并后下标），导致 Zig“undeclared identifier”。
+            const type_start_idx = merged.types.items.len;
+
             // 合并函数并更新字符串索引（转移所有权）
             for (source_module.functions.items) |func| {
                 var new_func = func;
 
-                // 去重 __main__：多文件下每个文件的顶层代码都会各自生成 __main__，
-                // 但程序只需一个入口。空 __main__（仅 require，编译期已处理）直接跳过；
-                // 若已合并的入口为空而当前版本非空，则用当前版本覆盖之。
-                main_skip = false;
-                main_replace_slot = null;
-                if (std.mem.eql(u8, new_func.name, "__main__")) {
-                    var n_instrs: usize = 0;
-                    for (new_func.blocks.items) |b| n_instrs += b.*.instructions.items.len;
-                    const is_empty = n_instrs == 0;
-                    if (main_slot == null) {
-                        main_slot = merged.functions.items.len;
-                        main_is_empty = is_empty;
-                    } else if (main_is_empty and !is_empty) {
-                        main_replace_slot = main_slot;
-                        main_is_empty = false;
-                        main_skip = true;
-                    } else {
-                        main_skip = true;
-                    }
+                // ★P0：非根文件的顶层代码改名 __aot_file_main_N，由入口 main 按依赖序调用；
+                //   根文件的 __main__ 保留为唯一程序入口（不再靠“首个非空 main”猜测）。
+                if (std.mem.eql(u8, new_func.name, "__main__") and !is_root_file) {
+                    const renamed = try std.fmt.allocPrint(self.allocator, "__aot_file_main_{d}", .{file_idx});
+                    if (new_func.name_owned) self.allocator.free(new_func.name);
+                    new_func.name = renamed;
+                    new_func.name_owned = true;
+                    const once_name = try std.fmt.allocPrint(self.allocator, "__aot_file_once_{d}", .{file_idx});
+                    const flag_name = try std.fmt.allocPrint(self.allocator, "__aot_file_included_{d}", .{file_idx});
+                    try file_units.append(self.allocator, .{
+                        .path = file_path,
+                        .main_name = renamed,
+                        .once_name = once_name,
+                        .flag_name = flag_name,
+                    });
                 }
 
                 // 检测多文件间函数名冲突：对 __arrow_ 和 __closure_ 前缀的函数
                 // 追加文件索引后缀以确保全局唯一
                 if (seen_func_names.contains(new_func.name)) {
                     if (std.mem.startsWith(u8, new_func.name, "__arrow_") or
-                        std.mem.startsWith(u8, new_func.name, "__closure_"))
+                        std.mem.startsWith(u8, new_func.name, "__closure_") or
+                        std.mem.startsWith(u8, new_func.name, "__propdefault_"))
                     {
                         const renamed = std.fmt.allocPrint(self.allocator, "{s}_mf{d}", .{ new_func.name, file_idx }) catch new_func.name;
                         // 复制旧名作为 rename_map 的键，因为下方会释放原 new_func.name
                         const old_name_copy = try self.allocator.dupe(u8, new_func.name);
                         try rename_map.put(old_name_copy, renamed);
+                        // ★P0：合成函数改名后，本文件 TypeDef/参数上的 default_func 仍指向
+                        //   旧名；旧名随后被释放，注册期调用会读到垃圾字节
+                        //   （实测 `__fn_<invalid bytes>`）。此处同步重定向所有引用。
+                        for (source_module.types.items) |td_ptr| {
+                            const td = td_ptr;
+                            for (@constCast(td.properties)) |*prop| {
+                                if (prop.default_func) |df| {
+                                    if (std.mem.eql(u8, df, new_func.name)) prop.default_func = renamed;
+                                }
+                            }
+                            for (@constCast(td.constants)) |*constant| {
+                                if (constant.default_func) |df| {
+                                    if (std.mem.eql(u8, df, new_func.name)) constant.default_func = renamed;
+                                }
+                            }
+                            for (td.methods) |method| {
+                                const pfuncs = @constCast(method.param_default_funcs);
+                                for (pfuncs) |*pdf| {
+                                    if (pdf.*) |df| {
+                                        if (std.mem.eql(u8, df, new_func.name)) pdf.* = renamed;
+                                    }
+                                }
+                            }
+                        }
+                        for (source_module.functions.items) |src_func| {
+                            for (src_func.params.items) |*param| {
+                                if (param.default_func) |df| {
+                                    if (std.mem.eql(u8, df, new_func.name)) param.default_func = renamed;
+                                }
+                            }
+                        }
                         if (self.options.verbose) {
                             std.debug.print("    Renamed: {s} -> {s} (file_idx={d})\n", .{ new_func.name, renamed, file_idx });
                         }
@@ -389,13 +563,14 @@ pub const MultiFileCompiler = struct {
                                 } };
                             }
                         }
+                        // ★P0：延迟类登记指令的类型下标重映射（源模块下标 → 合并后下标）
+                        if (inst.*.op == .class_decl) {
+                            const old_tdi = inst.*.op.class_decl;
+                            inst.*.op = .{ .class_decl = @intCast(type_start_idx + old_tdi) };
+                        }
                     }
                 }
-                if (main_replace_slot) |slot| {
-                    merged.functions.items[slot] = new_func;
-                } else if (!main_skip) {
-                    try merged.functions.append(self.allocator, new_func);
-                }
+                try merged.functions.append(self.allocator, new_func);
             }
 
             // 回溯更新 const_string 中的箭头函数/闭包名引用
@@ -441,13 +616,210 @@ pub const MultiFileCompiler = struct {
             source_module.types.clearRetainingCapacity();
             source_module.globals.clearRetainingCapacity();
             source_module.string_table.clearRetainingCapacity();
-            file_idx += 1;
         }
 
         if (self.options.verbose) {
             std.debug.print("  Merged module has {d} functions\n", .{merged.functions.items.len});
             std.debug.print("  Merged string table has {d} entries\n", .{merged.string_table.items.len});
         }
+
+        // ★P0 include/require 静态闭环：把各文件里生成的占位调用改写为真实文件单元
+        //   （普通/once），补隐式落尾的 int(1) 返回值，并为 once 形态合成包装函数。
+        try self.linkIncludeUnits(merged, file_units.items);
+
+        // ★P0：仅对「没有任何真实 include 调用点」的单元保留启动期兜底执行。
+        //   文本扫描可能收录注释/字符串中的伪 include（parser 不产生调用点），
+        //   这些文件的 class_decl 仍需在入口前登记；被真实调用点引用的单元
+        //   严格按 require/include 的代码位置与条件执行。
+        var fallback_names: std.ArrayListUnmanaged([]const u8) = .empty;
+        defer fallback_names.deinit(self.allocator);
+        for (file_units.items) |unit| {
+            if (!unit.referenced) try fallback_names.append(self.allocator, unit.main_name);
+        }
+        if (fallback_names.items.len > 0) {
+            for (merged.functions.items) |func| {
+                if (!std.mem.eql(u8, func.name, "__main__")) continue;
+                if (func.blocks.items.len == 0) break;
+                const entry_block = func.blocks.items[0];
+                var new_insts: std.ArrayListUnmanaged(*IR.Instruction) = .empty;
+                for (fallback_names.items) |name| {
+                    const reg = func.newRegister(.{ .php_value = {} });
+                    const call_args = try self.allocator.alloc(IR.Register, 0);
+                    const call_inst = try self.allocator.create(IR.Instruction);
+                    call_inst.* = .{
+                        .result = reg,
+                        .op = .{ .call = .{
+                            .func_name = name,
+                            .args = call_args,
+                            .return_type = .{ .php_value = {} },
+                        } },
+                        .location = .{},
+                    };
+                    try new_insts.append(self.allocator, call_inst);
+                }
+                try new_insts.appendSlice(self.allocator, entry_block.instructions.items);
+                entry_block.instructions.deinit(self.allocator);
+                entry_block.instructions = new_insts;
+                break;
+            }
+        }
+    }
+
+    /// 把 IR 生成的 include 占位调用改写为文件单元调用。
+    /// 占位形态：`__aot_inc_<abs path>` / `__aot_inc_once_<abs path>`。
+    fn linkIncludeUnits(self: *Self, merged: *IR.Module, units: []FileUnit) !void {
+        if (units.len == 0) return;
+
+        var canon_map = std.StringHashMap(usize).init(self.allocator);
+        defer {
+            var kit = canon_map.keyIterator();
+            while (kit.next()) |k| self.allocator.free(k.*);
+            canon_map.deinit();
+        }
+        var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        for (units, 0..) |unit, idx| {
+            const canon = self.canonicalPath(unit.path, &path_buf) orelse unit.path;
+            try canon_map.put(try self.allocator.dupe(u8, canon), idx);
+        }
+
+        for (merged.functions.items) |func| {
+            for (func.blocks.items) |block| {
+                for (block.instructions.items) |inst| {
+                    if (inst.op != .call) continue;
+                    const name = inst.op.call.func_name;
+                    var is_once = false;
+                    var path_part: []const u8 = undefined;
+                    if (std.mem.startsWith(u8, name, "__aot_inc_once_")) {
+                        is_once = true;
+                        path_part = name["__aot_inc_once_".len..];
+                    } else if (std.mem.startsWith(u8, name, "__aot_inc_")) {
+                        path_part = name["__aot_inc_".len..];
+                    } else continue;
+
+                    const canon = self.canonicalPath(path_part, &path_buf) orelse path_part;
+                    const unit_idx = canon_map.get(canon) orelse {
+                        self.diagnostics.reportError(
+                            .{ .file = canon },
+                            "include/require target is not in the compilation graph: {s}",
+                            .{canon},
+                        );
+                        continue;
+                    };
+                    units[unit_idx].referenced = true;
+                    const target = if (is_once) blk: {
+                        units[unit_idx].once_used = true;
+                        break :blk units[unit_idx].once_name;
+                    } else units[unit_idx].main_name;
+                    inst.op = .{ .call = .{
+                        .func_name = target,
+                        .args = inst.op.call.args,
+                        .return_type = inst.op.call.return_type,
+                    } };
+                }
+            }
+        }
+
+        // 隐式落尾返回 int(1)（PHP include 语义）；顶层显式 `return;` 已在 IR 生成
+        // 阶段落 null 值返回，故此处 valueless ret 仅代表"执行到文件末尾"。
+        for (units) |unit| {
+            for (merged.functions.items) |func| {
+                if (std.mem.eql(u8, func.name, unit.main_name)) {
+                    try self.patchImplicitFileReturn(func);
+                    break;
+                }
+            }
+        }
+
+        // once 包装函数（每个单元至多一个，全局标志去重）。
+        for (units) |unit| {
+            if (!unit.once_used) continue;
+            try self.synthOnceWrapper(merged, unit);
+        }
+    }
+
+    /// 规范化路径（存在则解析符号链接，失败回退调用方原串）。
+    fn canonicalPath(self: *Self, path: []const u8, buf: *[std.Io.Dir.max_path_bytes]u8) ?[]const u8 {
+        const len = self.cwd.realPathFile(self.io, path, buf) catch return null;
+        return buf[0..len];
+    }
+
+    /// 给文件单元所有 valueless `ret` 补 int(1) 返回值。
+    fn patchImplicitFileReturn(self: *Self, func: *IR.Function) !void {
+        for (func.blocks.items) |block| {
+            if (block.terminator) |*term| {
+                if (term.* != .ret or term.ret != null) continue;
+                const one = func.newRegister(.{ .php_value = {} });
+                const inst = try self.allocator.create(IR.Instruction);
+                inst.* = .{
+                    .result = one,
+                    .op = .{ .const_int = 1 },
+                    .location = .{},
+                };
+                try block.instructions.append(self.allocator, inst);
+                term.ret = one;
+            }
+        }
+    }
+
+    /// 合成 once 包装：首次调用执行单元并返回其值；再次调用返回 true。
+    fn synthOnceWrapper(self: *Self, merged: *IR.Module, unit: FileUnit) !void {
+        const func = try self.allocator.create(IR.Function);
+        func.* = IR.Function.init(self.allocator, unit.once_name);
+        func.name_owned = false; // once_name 归 FileUnit 所有，函数不重复释放
+        func.return_type = .{ .php_value = {} };
+        func.register_at_startup = false;
+
+        const entry = try func.createBlock("entry");
+        const do_block = try func.createBlock("do_include");
+        const already = try func.createBlock("already_included");
+
+        const flag_reg = func.newRegister(.{ .php_value = {} });
+        const get_inst = try self.allocator.create(IR.Instruction);
+        get_inst.* = .{
+            .result = flag_reg,
+            .op = .{ .global_get = .{ .name = unit.flag_name, .no_warn = true } },
+            .location = .{},
+        };
+        try entry.instructions.append(self.allocator, get_inst);
+        entry.terminator = .{ .cond_br = .{
+            .cond = flag_reg,
+            .then_block = already,
+            .else_block = do_block,
+        } };
+
+        const one_reg = func.newRegister(.{ .php_value = {} });
+        const one_inst = try self.allocator.create(IR.Instruction);
+        one_inst.* = .{ .result = one_reg, .op = .{ .const_bool = true }, .location = .{} };
+        try do_block.instructions.append(self.allocator, one_inst);
+        const set_inst = try self.allocator.create(IR.Instruction);
+        set_inst.* = .{
+            .result = null,
+            .op = .{ .global_set = .{ .name = unit.flag_name, .value = one_reg } },
+            .location = .{},
+        };
+        try do_block.instructions.append(self.allocator, set_inst);
+        const result_reg = func.newRegister(.{ .php_value = {} });
+        const call_args = try self.allocator.alloc(IR.Register, 0);
+        const call_inst = try self.allocator.create(IR.Instruction);
+        call_inst.* = .{
+            .result = result_reg,
+            .op = .{ .call = .{
+                .func_name = unit.main_name,
+                .args = call_args,
+                .return_type = .{ .php_value = {} },
+            } },
+            .location = .{},
+        };
+        try do_block.instructions.append(self.allocator, call_inst);
+        do_block.terminator = .{ .ret = result_reg };
+
+        const true_reg = func.newRegister(.{ .php_value = {} });
+        const true_inst = try self.allocator.create(IR.Instruction);
+        true_inst.* = .{ .result = true_reg, .op = .{ .const_bool = true }, .location = .{} };
+        try already.instructions.append(self.allocator, true_inst);
+        already.terminator = .{ .ret = true_reg };
+
+        try merged.functions.append(self.allocator, func);
     }
 
     /// 生成输出文件

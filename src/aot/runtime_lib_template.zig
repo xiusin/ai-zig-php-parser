@@ -425,6 +425,26 @@ pub inline fn getEnvVar(name: [*:0]const u8) ?[]const u8 {
     return std.mem.sliceTo(c_val.?, 0);
 }
 
+extern fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+extern fn unsetenv(name: [*:0]const u8) c_int;
+
+/// putenv - 设置/清除环境变量（"K=V" 设置，"K" 清除）
+pub fn php_putenv(assignment: Value, allocator: Allocator) !Value {
+    if (!assignment.isString()) return Value.initBool(false);
+    const text = assignment.asString().data;
+    if (std.mem.indexOfScalar(u8, text, '=')) |eq| {
+        const key_z = try allocator.dupeSentinel(u8, text[0..eq], 0);
+        defer allocator.free(key_z);
+        const val_z = try allocator.dupeSentinel(u8, text[eq + 1 ..], 0);
+        defer allocator.free(val_z);
+        return Value.initBool(setenv(key_z.ptr, val_z.ptr, 1) == 0);
+    }
+    const key_z = try allocator.dupeSentinel(u8, text, 0);
+    defer allocator.free(key_z);
+    _ = unsetenv(key_z.ptr);
+    return Value.initBool(true);
+}
+
 var array_internal_pointers: ?std.AutoHashMap(*PHPArray, usize) = null;
 const StaticStringEntry = struct {
     const inline_cap: usize = 22;
@@ -5579,7 +5599,8 @@ fn wrapBuiltin_array_slice(ctx: Value, args: []const Value, allocator: Allocator
 fn wrapBuiltin_array_unique(ctx: Value, args: []const Value, allocator: Allocator) !Value {
     _ = ctx;
     if (args.len < 1) return error.InvalidArgumentCount;
-    return php_array_unique(args[0], allocator);
+    const flags = if (args.len >= 2) args[1] else Value.initInt(0);
+    return php_array_unique(args[0], flags, allocator);
 }
 
 fn wrapBuiltin_array_unshift(ctx: Value, args: []const Value, allocator: Allocator) !Value {
@@ -5631,7 +5652,10 @@ fn wrapBuiltin_unserialize(ctx: Value, args: []const Value, allocator: Allocator
 fn wrapBuiltin_http_build_query(ctx: Value, args: []const Value, allocator: Allocator) !Value {
     _ = ctx;
     if (args.len < 1) return error.InvalidArgumentCount;
-    return php_http_build_query(args[0], allocator);
+    const numeric_prefix = if (args.len >= 2) args[1] else Value.initNull();
+    const arg_separator = if (args.len >= 3) args[2] else Value.initNull();
+    const encoding_type = if (args.len >= 4) args[3] else Value.initInt(1);
+    return php_http_build_query(args[0], numeric_prefix, arg_separator, encoding_type, allocator);
 }
 
 fn wrapBuiltin_urlencode(ctx: Value, args: []const Value, allocator: Allocator) !Value {
@@ -12959,6 +12983,19 @@ pub fn php_array_isset(arr_val: Value, key_val: Value) !Value {
     return Value.initBool(false);
 }
 
+/// ★P0 include/require 静态闭环：动态路径（运行时才可知）在 AOT 产物中无法解析。
+/// 编译期仅告警；真正执行到该 include 时抛 Error，绝不静默返回 null。
+pub fn php_include_dynamic_unsupported(path_val: Value, allocator: Allocator) !Value {
+    var buf: [512]u8 = undefined;
+    const shown = if (path_val.isString()) path_val.asString().data else "?";
+    const msg = std.fmt.bufPrint(
+        &buf,
+        "include/require with dynamic path is not supported by AOT runtime: {s}",
+        .{shown},
+    ) catch "include/require with dynamic path is not supported by AOT runtime";
+    return throwThrowable("Error", msg, allocator);
+}
+
 /// ★R-339（§264 数组元素引用）：产物侧全局槽 Ref 化钩子（main.zig 模板初始化时挂载）。
 ///   global_vars 表是产物侧状态（nlk 生成），运行库无法直接触达——与 q4_global_lookup
 ///   同款的产物侧→运行库反向钩子。
@@ -18910,34 +18947,28 @@ pub fn php_iterator_to_array(iterator: Value, preserve_keys: Value, allocator: A
     const use_keys = if (preserve_keys.isNull() or preserve_keys.isMissing()) true else preserve_keys.toBool();
     const result = try PHPArray.init(allocator);
 
-    // 调用rewind()重置迭代器
-    _ = try php_object_call(iterator, "rewind", &[_]Value{});
+    // ★P0：统一走 php_array_iter_* 迭代器适配层——它同时支持 Iterator 与
+    //   IteratorAggregate（getIterator）。旧实现直接对 IteratorAggregate 调
+    //   valid()/current()/next()，方法不存在时返回空值导致循环不终止
+    //   （vlucas/phpdotenv 的 `iterator_to_array(Some)` 实测挂死）。
+    const iter_val = try php_array_iter_init(iterator, allocator);
+    defer _ = php_array_iter_free(iter_val, allocator) catch {};
 
     var index: i64 = 0;
-    while (true) {
-        // 检查valid()
-        const valid_result = try php_object_call(iterator, "valid", &[_]Value{});
-        defer valid_result.release(allocator);
-        if (!valid_result.toBool()) break;
-
-        // 获取current()
-        const current = try php_object_call(iterator, "current", &[_]Value{});
+    while ((try php_array_iter_valid(iter_val)).toBool()) {
+        const current = try php_array_iter_value(iter_val);
 
         if (use_keys) {
-            // 获取key()并保留键
-            const key = try php_object_call(iterator, "key", &[_]Value{});
+            const key = try php_array_iter_key(iter_val, allocator);
             try result.setByValue(allocator, key, current);
             key.release(allocator);
         } else {
-            // 使用数字索引
             try result.setByValue(allocator, Value.initInt(index), current);
             index += 1;
         }
 
         current.release(allocator);
-
-        // 调用next()
-        _ = try php_object_call(iterator, "next", &[_]Value{});
+        _ = try php_array_iter_next(iter_val);
     }
 
     return Value.initArray(result);
@@ -36911,11 +36942,14 @@ pub fn php_array_reverse(arr: Value, preserve_keys_val: Value, allocator: Alloca
 }
 
 /// array_unique - 移除数组中的重复值
-pub fn php_array_unique(arr: Value, allocator: Allocator) !Value {
+pub fn php_array_unique(arr: Value, flags: Value, allocator: Allocator) !Value {
     if (!arr.isArray()) return Value.initArray(try PHPArray.init(allocator));
 
     const php_arr = arr.asArray();
     const result = try PHPArray.init(allocator);
+    // PHP array_unique flags：0=SORT_REGULAR、1=SORT_NUMERIC、2=SORT_STRING；
+    // 其余排序标志当前按 SORT_REGULAR 处理（Laravel 实际使用 SORT_REGULAR）。
+    const flag: i64 = if (flags.isInt()) flags.asInt() else 0;
 
     var it = php_arr.elements.iterator();
     while (it.next()) |entry| {
@@ -36925,7 +36959,11 @@ pub fn php_array_unique(arr: Value, allocator: Allocator) !Value {
         var exists = false;
         var result_it = result.elements.iterator();
         while (result_it.next()) |existing| {
-            const eq_result = try php_eq(val, existing.value_ptr.*);
+            const eq_result = switch (flag) {
+                1 => Value.initBool(val.toFloat() == existing.value_ptr.*.toFloat()),
+                2 => try php_eq(try php_cast_string(val), try php_cast_string(existing.value_ptr.*)),
+                else => try php_eq(val, existing.value_ptr.*),
+            };
             if (eq_result.asBool()) {
                 exists = true;
                 break;
@@ -39013,11 +39051,11 @@ pub fn php_parse_url(url: Value, allocator: Allocator) !Value {
 /// http_build_query - 生成 URL 编码的查询字符串
 /// `http_build_query` 的分量编码（PHP 的 `application/x-www-form-urlencoded`：字母数字与 `-._~` 原样、空格成 `+`、其余 `%XX`）
 /// ★F-71：从原字符串支里抽出来，是为了让**格式化后的浮点值**走同一支（旧写只有字符串编码 ⇒ `1.0E+19` 少转成 `%2B`）
-fn urlEncodeQueryComponent(writer: anytype, bytes: []const u8) !void {
+fn urlEncodeQueryComponent(writer: anytype, bytes: []const u8, space_as_plus: bool) !void {
     for (bytes) |c| {
         if (std.ascii.isAlphanumeric(c) or c == '-' or c == '_' or c == '.' or c == '~') {
             try writer.writeByte(c);
-        } else if (c == ' ') {
+        } else if (c == ' ' and space_as_plus) {
             try writer.writeByte('+');
         } else {
             try writer.print("%{X:0>2}", .{c});
@@ -39025,29 +39063,40 @@ fn urlEncodeQueryComponent(writer: anytype, bytes: []const u8) !void {
     }
 }
 
-pub fn php_http_build_query(data: Value, allocator: Allocator) !Value {
+pub fn php_http_build_query(data: Value, numeric_prefix: Value, arg_separator: Value, encoding_type: Value, allocator: Allocator) !Value {
     if (!data.isArray()) return Value.initString(try PHPString.init(allocator, ""));
 
     const arr = data.asArray();
     var aw = std.Io.Writer.Allocating.initCapacity(allocator, 64) catch return Value.initNull();
     defer aw.deinit();
 
+    // RFC1738 默认（空格⇒`+`）；encoding_type=2 为 RFC3986（空格⇒%20）。
+    const space_as_plus = !(encoding_type.isInt() and encoding_type.asInt() == 2);
+    const sep: []const u8 = if (arg_separator.isString() and arg_separator.asString().data.len > 0)
+        arg_separator.asString().data
+    else
+        "&";
+    const num_prefix: []const u8 = if (numeric_prefix.isString()) numeric_prefix.asString().data else "";
+
     // ★F-71c（R-332）：键编码/嵌套形制对齐 PHP（RFC1738：空格⇒`+`、`[]`⇒`%5B%5D`、
     //   键段先按原文拼接再整体编码）；null 值与空数组值**整对省略**；bool false⇒`0`。
     var first = true;
-    try httpBuildQueryInto(&aw.writer, arr, "", &first, allocator);
+    try httpBuildQueryInto(&aw.writer, arr, "", &first, sep, space_as_plus, num_prefix, allocator);
 
     return Value.initString(try PHPString.init(allocator, aw.written()));
 }
 
 /// http_build_query 递归体：prefix＝上层键段原文（未编码），根层为空串。
 /// first 跨递归共享（& 分隔符的全局序），与 PHP 的 flats 收口同序。
-fn httpBuildQueryInto(writer: anytype, arr: *PHPArray, prefix: []const u8, first: *bool, allocator: Allocator) !void {
+fn httpBuildQueryInto(writer: anytype, arr: *PHPArray, prefix: []const u8, first: *bool, sep: []const u8, space_as_plus: bool, numeric_prefix: []const u8, allocator: Allocator) !void {
     var iter = arr.elements.iterator();
     while (iter.next()) |entry| {
         // 键段原文：根层＝键本身；嵌套＝prefix[key]
         const key_raw: []const u8 = switch (entry.key_ptr.*) {
-            .integer => |i| try std.fmt.allocPrint(allocator, "{d}", .{i}),
+            .integer => |i| if (prefix.len == 0 and numeric_prefix.len > 0)
+                try std.fmt.allocPrint(allocator, "{s}{d}", .{ numeric_prefix, i })
+            else
+                try std.fmt.allocPrint(allocator, "{d}", .{i}),
             .string => |s| s.data,
         };
         defer if (entry.key_ptr.* == .integer) allocator.free(key_raw);
@@ -39064,18 +39113,18 @@ fn httpBuildQueryInto(writer: anytype, arr: *PHPArray, prefix: []const u8, first
         if (val.isArray()) {
             const sub = val.asArray();
             if (sub.count() == 0) continue;
-            try httpBuildQueryInto(writer, sub, seg, first, allocator);
+            try httpBuildQueryInto(writer, sub, seg, first, sep, space_as_plus, numeric_prefix, allocator);
             continue;
         }
 
-        if (!first.*) try writer.writeAll("&");
+        if (!first.*) try writer.writeAll(sep);
         first.* = false;
 
-        try urlEncodeQueryComponent(writer, seg);
+        try urlEncodeQueryComponent(writer, seg, space_as_plus);
         try writer.writeAll("=");
 
         if (val.isString()) {
-            try urlEncodeQueryComponent(writer, val.asString().data);
+            try urlEncodeQueryComponent(writer, val.asString().data, space_as_plus);
         } else if (val.isInt()) {
             try writer.print("{d}", .{val.asInt()});
         } else if (val.isFloat()) {
@@ -39084,7 +39133,7 @@ fn httpBuildQueryInto(writer: anytype, arr: *PHPArray, prefix: []const u8, first
             //   ② 旧写**不做 URL 编码**，而 PHP 对值一律编码 ⇒ `+` 必须成 `%2B`（实测 `a=1.0E%2B19`）。
             //   ⇒ 先按显示口径格式化，再走与字符串同一支编码器（`E`/`.`/`-` 都属不编码集，只有 `+` 会被转义）。
             var fbuf: [64]u8 = undefined;
-            try urlEncodeQueryComponent(writer, phpFormatFloat(&fbuf, val.asFloat()));
+            try urlEncodeQueryComponent(writer, phpFormatFloat(&fbuf, val.asFloat()), space_as_plus);
         } else if (val.isBool()) {
             // ★F-71c（R-332）：false⇒`0`（旧支只在 true 写 `1`，false 落成空值 ⇒ `f=` 与 PHP `f=0` 分歧）
             try writer.writeAll(if (val.asBool()) "1" else "0");
@@ -50852,6 +50901,29 @@ pub fn php_mb_strtolower(str: Value, encoding: Value, allocator: Allocator) !Val
     const result = try PHPString.init(allocator, result_data);
     allocator.free(result_data);
     return Value.initString(result);
+}
+
+/// mb_split - 按多字节正则拆分字符串。
+/// PHP 的 mb_split 接收**不带分隔符**的正则；转交 preg_split 时补 `/.../u`。
+pub fn php_mb_split(pattern: Value, subject: Value, limit: Value, allocator: Allocator) !Value {
+    if (!pattern.isString() or !subject.isString()) {
+        return Value.initArray(try PHPArray.init(allocator));
+    }
+    const p = pattern.asString().data;
+    var buf = try std.ArrayList(u8).initCapacity(allocator, p.len + 4);
+    defer buf.deinit(allocator);
+    try buf.append(allocator, '/');
+    var backslashes: usize = 0;
+    for (p) |c| {
+        if (c == '/' and backslashes % 2 == 0) try buf.append(allocator, '\\');
+        try buf.append(allocator, c);
+        if (c == '\\') backslashes += 1 else backslashes = 0;
+    }
+    try buf.append(allocator, '/');
+    try buf.append(allocator, 'u');
+    const pat = Value.initString(try PHPString.init(allocator, buf.items));
+    const lim = if (limit.isInt()) limit else Value.initInt(-1);
+    return php_preg_split(pat, subject, lim, Value.initInt(0), allocator);
 }
 
 /// mb_detect_encoding - 简化实现：检测字符串编码

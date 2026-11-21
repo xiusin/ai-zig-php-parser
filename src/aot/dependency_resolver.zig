@@ -244,7 +244,9 @@ pub const DependencyResolver = struct {
         }
 
         // Mark as in progress
-        gop.value_ptr.in_progress = true;
+        // ★P0：getOrPut 返回的 value_ptr 指向哈希表内部存储；下方递归 processFile
+        //   会插入新键触发扩容并令其失效。此后的所有写入都必须重新 getPtr 获取。
+        self.files.getPtr(file_path).?.in_progress = true;
         try self.visit_stack.append(self.allocator, file_path);
 
         // Load and parse the file
@@ -254,22 +256,24 @@ pub const DependencyResolver = struct {
                 "failed to load file: {s}",
                 .{@errorName(err)},
             );
-            gop.value_ptr.in_progress = false;
+            self.files.getPtr(file_path).?.in_progress = false;
             _ = self.visit_stack.pop();
             return;
         };
-        gop.value_ptr.source = source;
+        self.files.getPtr(file_path).?.source = source;
 
         // Extract include/require statements
         const includes = try self.extractIncludes(source, file_path);
 
         // Process each include
         for (includes) |inc| {
-            try gop.value_ptr.includes.append(self.allocator, inc);
+            // 递归前重新取指针：上一次 processFile 可能已触发哈希表扩容
+            const node = self.files.getPtr(file_path).?;
+            try node.includes.append(self.allocator, inc);
 
             if (inc.resolved_path) |resolved| {
-                try gop.value_ptr.dependencies.append(self.allocator, resolved);
-                // Recursively process the dependency
+                try node.dependencies.append(self.allocator, resolved);
+                // Recursively process the dependency（可能扩容，之后不得复用 node）
                 try self.processFile(resolved);
             } else {
                 // Record unresolved file
@@ -283,8 +287,9 @@ pub const DependencyResolver = struct {
         }
 
         // Mark as processed
-        gop.value_ptr.in_progress = false;
-        gop.value_ptr.processed = true;
+        const final_node = self.files.getPtr(file_path).?;
+        final_node.in_progress = false;
+        final_node.processed = true;
         _ = self.visit_stack.pop();
     }
 

@@ -1982,13 +1982,20 @@ pub const Parser = struct {
     }
 
     fn parseInclude(self: *Parser) anyerror!ast.Node.Index {
+        const node = try self.parseIncludeExpr();
+        _ = try self.eat(.semicolon);
+        return node;
+    }
+
+    /// include/require 表达式（PHP 中它们是表达式，可出现在 `$x = require ...` 等位置）。
+    /// 与语句形式共用节点构造，唯一差别是**不吞分号**（分号归外层语句/表达式语法）。
+    fn parseIncludeExpr(self: *Parser) anyerror!ast.Node.Index {
         const token = self.curr;
         const is_require = token.tag == .k_require or token.tag == .k_require_once;
         const is_once = token.tag == .k_require_once or token.tag == .k_include_once;
         const tag: ast.Node.Tag = if (is_require) .require_stmt else .include_stmt;
         self.nextToken();
         const expr = try self.parseExpression(0);
-        _ = try self.eat(.semicolon);
         return self.createNode(.{ .tag = tag, .main_token = token, .data = .{ .include_stmt = .{ .path = expr, .is_once = is_once, .is_require = is_require } } });
     }
 
@@ -2087,6 +2094,81 @@ pub const Parser = struct {
         }
     }
 
+    /// ★P0：PHP 文法允许一元运算符包裹赋值（`!$x = f()` ⇒ `!($x = f())`、
+    ///   `-$x = 5` ⇒ `-($x = 5)`）。parseUnary 以 69 优先级截断后会得到
+    ///   `unary_expr{op, $x}`，再由中缀/语句级 `=` 校验时报
+    ///   "Can't use function return value in write context"。
+    ///   此处识别“一元运算符 + 合法赋值目标”形态，把赋值下沉到操作数，
+    ///   由调用方在构造 assignment 后用同一个一元符包回去。
+    const UnaryAssignTarget = struct {
+        target: ast.Node.Index,
+        wrap_op: ?Token.Tag = null,
+        wrap_token: Token = undefined,
+    };
+
+    fn unwrapUnaryAssignmentTarget(self: *Parser, expr: ast.Node.Index) UnaryAssignTarget {
+        const node = self.context.nodes.items[expr];
+        if (node.tag == .unary_expr) {
+            const unary = node.data.unary_expr;
+            switch (unary.op) {
+                .bang, .minus, .plus, .tilde, .at_sign => {
+                    if (self.isValidAssignmentTarget(unary.expr)) {
+                        return .{ .target = unary.expr, .wrap_op = unary.op, .wrap_token = node.main_token };
+                    }
+                },
+                else => {},
+            }
+        }
+        return .{ .target = expr };
+    }
+
+    /// ★P0：PHP 允许赋值出现在二元/三元运算符的**右操作数**位置：
+    ///   `$a && $b = 3` ⇒ `$a && ($b = 3)`，`$a + $b = 3` ⇒ `$a + ($b = 3)`。
+    ///   解析器按优先级先得到 `binary_expr(a, &&, b)`，再遇到 `=` 时不能直接报
+    ///   write-context 错误；此处把赋值下沉到最右可赋值叶子并重建表达式树。
+    fn appendAssignmentAtRightmost(
+        self: *Parser,
+        expr: ast.Node.Index,
+        value: ast.Node.Index,
+        op_token: Token,
+        is_reference: bool,
+    ) anyerror!?ast.Node.Index {
+        const node = self.context.nodes.items[expr];
+        switch (node.tag) {
+            .binary_expr => {
+                const be = node.data.binary_expr;
+                const inner = self.unwrapUnaryAssignmentTarget(be.rhs);
+                if (self.isValidAssignmentTarget(inner.target)) {
+                    var assign = try self.createNode(.{ .tag = .assignment, .main_token = op_token, .data = .{ .assignment = .{ .target = inner.target, .value = value, .is_reference = is_reference } } });
+                    if (inner.wrap_op) |wrap_op| {
+                        assign = try self.createNode(.{ .tag = .unary_expr, .main_token = inner.wrap_token, .data = .{ .unary_expr = .{ .op = wrap_op, .expr = assign } } });
+                    }
+                    return try self.createNode(.{ .tag = .binary_expr, .main_token = node.main_token, .data = .{ .binary_expr = .{ .lhs = be.lhs, .op = be.op, .rhs = assign } } });
+                }
+                if (try self.appendAssignmentAtRightmost(be.rhs, value, op_token, is_reference)) |new_rhs| {
+                    return try self.createNode(.{ .tag = .binary_expr, .main_token = node.main_token, .data = .{ .binary_expr = .{ .lhs = be.lhs, .op = be.op, .rhs = new_rhs } } });
+                }
+                return null;
+            },
+            .ternary_expr => {
+                const te = node.data.ternary_expr;
+                const inner = self.unwrapUnaryAssignmentTarget(te.else_expr);
+                if (self.isValidAssignmentTarget(inner.target)) {
+                    var assign = try self.createNode(.{ .tag = .assignment, .main_token = op_token, .data = .{ .assignment = .{ .target = inner.target, .value = value, .is_reference = is_reference } } });
+                    if (inner.wrap_op) |wrap_op| {
+                        assign = try self.createNode(.{ .tag = .unary_expr, .main_token = inner.wrap_token, .data = .{ .unary_expr = .{ .op = wrap_op, .expr = assign } } });
+                    }
+                    return try self.createNode(.{ .tag = .ternary_expr, .main_token = node.main_token, .data = .{ .ternary_expr = .{ .cond = te.cond, .then_expr = te.then_expr, .else_expr = assign } } });
+                }
+                if (try self.appendAssignmentAtRightmost(te.else_expr, value, op_token, is_reference)) |new_else| {
+                    return try self.createNode(.{ .tag = .ternary_expr, .main_token = node.main_token, .data = .{ .ternary_expr = .{ .cond = te.cond, .then_expr = te.then_expr, .else_expr = new_else } } });
+                }
+                return null;
+            },
+            else => return null,
+        }
+    }
+
     fn parseAssignment(self: *Parser) anyerror!ast.Node.Index {
         // Check if this is a list() assignment
         if (self.curr.tag == .k_list) {
@@ -2095,10 +2177,11 @@ pub const Parser = struct {
 
         const target = try self.parseExpression(100);
         const op = try self.eat(.equal);
+        const unwrapped = self.unwrapUnaryAssignmentTarget(target);
 
-        if (!self.isValidAssignmentTarget(target)) {
+        if (!self.isValidAssignmentTarget(unwrapped.target)) {
             // 对于函数调用，错误消息更具体
-            const target_node = self.context.nodes.items[target];
+            const target_node = self.context.nodes.items[unwrapped.target];
             if (target_node.tag == .function_call) {
                 self.reportError("Can't use function return value in write context (function must be declared as returning reference)");
             } else {
@@ -2120,7 +2203,10 @@ pub const Parser = struct {
 
         // AOT-CODEGEN-010 §8 #1：RHS 截断后遗留的低优先级逻辑符续接在赋值节点之上
         //（and(4) > xor(3) > or(2)，族内左结合）；否则尾随 `and 0` 悬空、分号断言失败 ⇒ 编译失败。
-        var stmt_expr = try self.createNode(.{ .tag = .assignment, .main_token = op, .data = .{ .assignment = .{ .target = target, .value = val, .is_reference = is_reference } } });
+        var stmt_expr = try self.createNode(.{ .tag = .assignment, .main_token = op, .data = .{ .assignment = .{ .target = unwrapped.target, .value = val, .is_reference = is_reference } } });
+        if (unwrapped.wrap_op) |wrap_op| {
+            stmt_expr = try self.createNode(.{ .tag = .unary_expr, .main_token = unwrapped.wrap_token, .data = .{ .unary_expr = .{ .op = wrap_op, .expr = stmt_expr } } });
+        }
         while (true) {
             const logical_tag = self.curr.tag;
             if (logical_tag != .k_and and logical_tag != .k_xor and logical_tag != .k_or) break;
@@ -2815,10 +2901,10 @@ pub const Parser = struct {
                 const right = try self.parseExpression(next_p);
                 left = try self.createNode(.{ .tag = .pipe_expr, .main_token = op, .data = .{ .pipe_expr = .{ .left = left, .right = right } } });
             } else if (tag == .equal) {
-                if (!self.isValidAssignmentTarget(left)) {
-                    self.reportError("Can't use function return value in write context");
-                    return error.ParseError;
-                }
+                // ★P0：PHP 文法允许 `!$x = f()` / `-$x = 5` ⇒ 一元符包裹赋值。
+                //   parseUnary 已把一元符绑定到赋值目标上，这里把赋值下沉到操作数，
+                //   构造 assignment 后再用同一一元符包回去（与 parseAssignment 同口径）。
+                const unwrapped = self.unwrapUnaryAssignmentTarget(left);
                 // ★R-339（§264 数组元素引用）：中缀 `=` 与语句级 parseAssignment（:2099）对齐
                 // `=&` 检测——此前 `$a[] =& $m` 等非变量开头 LHS 的 `&` 被 parseUnary 包成
                 // unary_expr{ampersand} 静默错值（元素引用降级为值拷贝）。仅 `=&` 形行为
@@ -2830,7 +2916,21 @@ pub const Parser = struct {
                 // AOT-CODEGEN-010 §8 #1：右结合 RHS 按 next_p-1 解析（同 star_star 惯例），
                 // 截断 and/or/xor；原用循环下限 precedence 会把低优先级逻辑符吞进 RHS
                 const right = try self.parseExpression(next_p - 1);
-                left = try self.createNode(.{ .tag = .assignment, .main_token = op, .data = .{ .assignment = .{ .target = left, .value = right, .is_reference = is_reference } } });
+                if (!self.isValidAssignmentTarget(unwrapped.target)) {
+                    // ★P0：PHP 允许赋值作为二元/三元右操作数（`$a && $b = 3`）。
+                    //   先把 `=` 下沉到最右可赋值叶子，再回主循环继续处理外层表达式。
+                    if (try self.appendAssignmentAtRightmost(left, right, op, is_reference)) |rebuilt| {
+                        left = rebuilt;
+                        continue;
+                    }
+                    self.reportError("Can't use function return value in write context");
+                    return error.ParseError;
+                }
+                var assign_node = try self.createNode(.{ .tag = .assignment, .main_token = op, .data = .{ .assignment = .{ .target = unwrapped.target, .value = right, .is_reference = is_reference } } });
+                if (unwrapped.wrap_op) |wrap_op| {
+                    assign_node = try self.createNode(.{ .tag = .unary_expr, .main_token = unwrapped.wrap_token, .data = .{ .unary_expr = .{ .op = wrap_op, .expr = assign_node } } });
+                }
+                left = assign_node;
             } else if (tag == .plus_equal or tag == .minus_equal or tag == .asterisk_equal or tag == .slash_equal or tag == .percent_equal or tag == .dot_equal or tag == .star_star_equal or tag == .less_less_equal or tag == .greater_greater_equal or tag == .and_equal or tag == .or_equal or tag == .caret_equal or tag == .double_question_equal) {
                 // AOT-CODEGEN-010 §8 #1：复合赋值同为右结合（prec 5），RHS 按 next_p-1 解析（同上）
                 const right = try self.parseExpression(next_p - 1);
@@ -3153,6 +3253,7 @@ pub const Parser = struct {
                 self.nextToken();
                 return self.createNode(.{ .tag = .magic_constant, .main_token = t, .data = .{ .magic_constant = .{ .kind = kind } } });
             },
+            .k_require, .k_require_once, .k_include, .k_include_once => return self.parseIncludeExpr(),
             .k_print => {
                 const token = try self.eat(.k_print);
                 const expr = try self.parseExpression(1);

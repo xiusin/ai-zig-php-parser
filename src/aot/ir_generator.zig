@@ -125,6 +125,12 @@ fn isStartupBuiltinClass(name: []const u8) bool {
 
 pub const IRGenerator = struct {
     allocator: Allocator,
+    /// ★P0：匿名类编号基准——多文件编译时每个文件分配独立段，避免跨文件
+    ///   `anonymous_class_0` 重名触发运行期 Cannot redeclare class。
+    anon_class_id_base: u32 = 0,
+    /// ★P0 include/require 静态闭环：多文件模式才把 include 表达式生成为
+    ///   文件单元调用（占位名由合并期改写）。单文件模式无改写阶段 ⇒ 明确报错。
+    multi_file_aot: bool = false,
     /// Current IR module being generated
     module: ?*Module,
     /// Current function being generated
@@ -207,6 +213,8 @@ pub const IRGenerator = struct {
     namespace_aliases: std.StringHashMapUnmanaged([]const u8),
     /// 命名空间导入表：短名 -> 完整类名（use App\Service）
     namespace_imports: std.StringHashMapUnmanaged([]const u8),
+    /// ★P0：函数导入表：短名/别名 -> 完整函数名（use function Foo\bar）
+    namespace_function_imports: std.StringHashMapUnmanaged([]const u8),
     /// Trait 方法映射：trait_name::method_name -> 方法实现
     trait_methods: std.StringHashMapUnmanaged(*Function),
     /// Goto 标签映射：label_name -> BasicBlock
@@ -389,6 +397,7 @@ pub const IRGenerator = struct {
             .function_ref_params = .{},
             .namespace_aliases = .{},
             .namespace_imports = .{},
+            .namespace_function_imports = .{},
             .trait_methods = .{},
             .goto_labels = .{},
             .pending_gotos = .empty,
@@ -653,6 +662,98 @@ pub const IRGenerator = struct {
         self.entry_allocas.clearRetainingCapacity();
     }
 
+    /// 闭包/箭头函数进入独立函数作用域时需要隔离的函数级状态快照。
+    /// ★P0：此前只隔离了 var_registers/try_stack 等，entry_allocas 未隔离 ⇒
+    ///   闭包参数与局部变量的 alloca 被追加进父函数入口块，寄存器编号与父函数
+    ///   临时量冲突后被声明成 *Value，生成码出现 `expected '*Value', found 'Value'`。
+    const NestedFunctionScope = struct {
+        entry_allocas: std.ArrayListUnmanaged(*Instruction),
+        var_usage: std.ArrayListUnmanaged(VarUsageEntry),
+        ref_vars: std.ArrayListUnmanaged([]const u8),
+        ref_source_name: ?[]const u8,
+        reference_params: std.StringHashMapUnmanaged(void),
+        static_vars: std.StringHashMapUnmanaged(void),
+        goto_labels: std.StringHashMapUnmanaged(*BasicBlock),
+        pending_gotos: std.ArrayListUnmanaged(PendingGoto),
+        loop_stack: std.ArrayListUnmanaged(LoopContext),
+        maybe_null_vars: std.StringHashMapUnmanaged(void),
+        maybe_string_vars: std.StringHashMapUnmanaged(void),
+        maybe_num_vars: std.StringHashMapUnmanaged(void),
+    };
+
+    /// 进入闭包/箭头函数的独立作用域：保存父作用域状态并清空函数级容器。
+    fn enterNestedFunctionScope(self: *Self) NestedFunctionScope {
+        const snap = NestedFunctionScope{
+            .entry_allocas = self.entry_allocas,
+            .var_usage = self.var_usage,
+            .ref_vars = self.ref_vars,
+            .ref_source_name = self.ref_source_name,
+            .reference_params = self.reference_params,
+            .static_vars = self.static_vars,
+            .goto_labels = self.goto_labels,
+            .pending_gotos = self.pending_gotos,
+            .loop_stack = self.loop_stack,
+            .maybe_null_vars = self.maybe_null_vars,
+            .maybe_string_vars = self.maybe_string_vars,
+            .maybe_num_vars = self.maybe_num_vars,
+        };
+
+        self.entry_allocas = .empty;
+        self.var_usage = .empty;
+        self.ref_vars = .empty;
+        self.ref_source_name = null;
+        self.reference_params = .{};
+        self.static_vars = .{};
+        self.goto_labels = .{};
+        self.pending_gotos = .empty;
+        self.loop_stack = .empty;
+        self.maybe_null_vars = .{};
+        self.maybe_string_vars = .{};
+        self.maybe_num_vars = .{};
+        return snap;
+    }
+
+    /// 退出闭包/箭头函数作用域：先把本函数 alloca 回填入口块、登记 global 列表，
+    /// 再释放临时容器并恢复父作用域状态。
+    fn exitNestedFunctionScope(
+        self: *Self,
+        snap: NestedFunctionScope,
+        func: *Function,
+        entry_block: *BasicBlock,
+    ) !void {
+        try self.flushEntryAllocas(entry_block);
+
+        var global_it = self.global_vars.keyIterator();
+        while (global_it.next()) |name| {
+            try func.global_vars.append(self.allocator, name.*);
+        }
+
+        self.entry_allocas.deinit(self.allocator);
+        self.var_usage.deinit(self.allocator);
+        self.ref_vars.deinit(self.allocator);
+        self.reference_params.deinit(self.allocator);
+        self.static_vars.deinit(self.allocator);
+        self.goto_labels.deinit(self.allocator);
+        self.pending_gotos.deinit(self.allocator);
+        self.loop_stack.deinit(self.allocator);
+        self.maybe_null_vars.deinit(self.allocator);
+        self.maybe_string_vars.deinit(self.allocator);
+        self.maybe_num_vars.deinit(self.allocator);
+
+        self.entry_allocas = snap.entry_allocas;
+        self.var_usage = snap.var_usage;
+        self.ref_vars = snap.ref_vars;
+        self.ref_source_name = snap.ref_source_name;
+        self.reference_params = snap.reference_params;
+        self.static_vars = snap.static_vars;
+        self.goto_labels = snap.goto_labels;
+        self.pending_gotos = snap.pending_gotos;
+        self.loop_stack = snap.loop_stack;
+        self.maybe_null_vars = snap.maybe_null_vars;
+        self.maybe_string_vars = snap.maybe_string_vars;
+        self.maybe_num_vars = snap.maybe_num_vars;
+    }
+
     /// Generate IR module from AST (assumes root node at index 0)
     pub fn generate(
         self: *Self,
@@ -688,6 +789,7 @@ pub const IRGenerator = struct {
         // Create module
         const module = try self.allocator.create(Module);
         module.* = Module.init(self.allocator, module_name, source_file);
+        module.next_anon_class_id = self.anon_class_id_base;
         self.module = module;
 
         // Copy string table from Parser to Module
@@ -1086,6 +1188,9 @@ pub const IRGenerator = struct {
             .try_stmt => try self.generateTryStmt(node),
             .throw_stmt => try self.generateThrowStmt(node),
             .return_stmt => try self.generateReturnStmt(node),
+            .include_stmt, .require_stmt => {
+                _ = try self.generateIncludeExpr(node);
+            },
             .break_stmt => try self.generateBreakStmt(node),
             .continue_stmt => try self.generateContinueStmt(node),
             .echo_stmt => try self.generateEchoStmt(node),
@@ -4739,6 +4844,16 @@ pub const IRGenerator = struct {
                 try self.setRetTerminatorWithFinally(value_reg);
             }
         } else {
+            // ★P0 include 值语义：顶层显式 `return;` 与"执行到文件末尾"必须可区分——
+            //   前者被包含时值为 null，后者为 int(1)（多文件合并期给 valueless ret 补 1）。
+            //   仅对文件顶层 __main__ 落 null 值返回；普通函数的 `return;` 保持原样。
+            if (self.current_function) |f| {
+                if (std.mem.eql(u8, f.name, "__main__")) {
+                    const null_reg = try self.emitWithResult(.const_null, .php_value);
+                    try self.setRetTerminatorWithFinally(null_reg);
+                    return;
+                }
+            }
             try self.setRetTerminatorWithFinally(null);
         }
     }
@@ -6491,6 +6606,9 @@ pub const IRGenerator = struct {
             .literal_null => self.emitWithResult(.const_null, .php_value),
             .magic_constant => self.generateMagicConstant(node),
 
+            // include/require 表达式（PHP 语义：值 = 被包含文件顶层 return）
+            .include_stmt, .require_stmt => self.generateIncludeExpr(node),
+
             // Variables
             .variable => self.generateVariable(node),
             .variable_variable => self.generateVariableVariable(node),
@@ -6953,6 +7071,80 @@ pub const IRGenerator = struct {
         };
     }
 
+    /// ★P0 include/require 静态闭环：
+    ///   - 路径只接受编译期可求值形态：字符串字面量、`__DIR__`/`__FILE__`、及其 `.` 拼接；
+    ///     动态路径（变量/函数调用等）明确报错，不静默产出 null。
+    ///   - 生成对占位单元名的调用：普通 `__aot_inc_<abs>`、once `__aot_inc_once_<abs>`；
+    ///     多文件合并期改写为 `__aot_file_main_N` / once 包装函数，并按真实 require
+    ///     位置与条件执行（不再启动期无条件预执行）。
+    ///   - 返回值：被包含文件顶层显式 `return` 的值；无 return 的文件由合并期补
+    ///     `int(1)`（PHP include 语义）。
+    fn generateIncludeExpr(self: *Self, node: *const Node) !Register {
+        const data = node.data.include_stmt;
+        const raw_path = (try self.foldStaticIncludePath(data.path)) orelse {
+            // 动态路径（`require $path` 等）：AOT 产物无解释器，无法按运行时字符串
+            // 载入文件。编译期只发 warning，不阻断整文件编译（Laravel 的
+            // ServiceProvider/Env 等方法里存在此类写法，未必会被执行）；真正
+            // 运行到该 include 时由运行时助手抛 Error。
+            self.diagnostics.reportWarning(
+                self.current_location,
+                "AOT: dynamic include/require path cannot be resolved at compile time; executing it will throw Error at runtime",
+                .{},
+            );
+            const path_reg = try self.generateExpression(data.path);
+            const call_args = try self.allocator.alloc(Register, 1);
+            call_args[0] = path_reg;
+            return self.emitWithResult(.{ .call = .{
+                .func_name = "php_include_dynamic_unsupported",
+                .args = call_args,
+                .return_type = .php_value,
+            } }, .php_value);
+        };
+        if (!self.multi_file_aot) {
+            self.diagnostics.reportError(
+                self.current_location,
+                "AOT: include/require expression requires multi-file compilation",
+                .{},
+            );
+            return self.emitWithResult(.const_null, .php_value);
+        }
+        const abs_path = try std.fs.path.resolve(self.allocator, &[_][]const u8{raw_path});
+        const unit_name = try std.fmt.allocPrint(self.allocator, "{s}{s}", .{
+            if (data.is_once) "__aot_inc_once_" else "__aot_inc_",
+            abs_path,
+        });
+        const args = try self.allocator.alloc(Register, 0);
+        return self.emitWithResult(.{ .call = .{
+            .func_name = unit_name,
+            .args = args,
+            .return_type = .php_value,
+        } }, .php_value);
+    }
+
+    /// include/require 路径的编译期折叠（字面量 / __DIR__ / __FILE__ / 字符串拼接）。
+    fn foldStaticIncludePath(self: *Self, index: Node.Index) anyerror!?[]const u8 {
+        const node = self.getNode(index) orelse return null;
+        switch (node.tag) {
+            .literal_string => return self.getString(node.data.literal_string.value),
+            .magic_constant => {
+                const module = self.module orelse return null;
+                return switch (node.data.magic_constant.kind) {
+                    .dir => std.fs.path.dirname(module.source_file) orelse "",
+                    .file => module.source_file,
+                    else => null,
+                };
+            },
+            .binary_expr => {
+                const b = node.data.binary_expr;
+                if (b.op != .dot) return null;
+                const lhs = (try self.foldStaticIncludePath(b.lhs)) orelse return null;
+                const rhs = (try self.foldStaticIncludePath(b.rhs)) orelse return null;
+                return try std.fmt.allocPrint(self.allocator, "{s}{s}", .{ lhs, rhs });
+            },
+            else => return null,
+        }
+    }
+
     fn lookupCurrentClassName(self: *Self) ?[]const u8 {
         var i: usize = self.symbol_table.scope_stack.items.len;
         while (i > 0) {
@@ -7066,6 +7258,17 @@ pub const IRGenerator = struct {
 
         const use_data = use_node.data.use_stmt;
         const full_name = self.getString(use_data.namespace);
+
+        // ★P0：`use function Foo\bar;` 必须按函数导入解析，不能混入类导入表；
+        //   调用点 `bar()` 需解析到 `Foo\bar`（Laravel 大量使用该形态）。
+        if (use_data.use_type == 1) {
+            if (use_data.alias) |alias_id| {
+                try self.namespace_function_imports.put(self.allocator, self.getString(alias_id), full_name);
+            } else {
+                try self.namespace_function_imports.put(self.allocator, getLastPart(full_name), full_name);
+            }
+            return;
+        }
 
         if (use_data.alias) |alias_id| {
             // use App\Service as S
@@ -8209,6 +8412,14 @@ pub const IRGenerator = struct {
                 if (!is_user_func) {
                     func_name = base_name;
                 }
+            }
+        }
+
+        // ★P0：命名空间前缀剥离后再套 `use function` 导入
+        //   （parser 的 resolveName 可能先把 join_paths 前缀成本命名空间名）。
+        if (func_name.len > 0 and indirect_callee == null) {
+            if (self.namespace_function_imports.get(func_name)) |full_name| {
+                func_name = full_name;
             }
         }
 
@@ -11569,8 +11780,7 @@ pub const IRGenerator = struct {
 
         self.current_function = func;
         self.var_registers = .empty;
-        self.ref_vars.clearRetainingCapacity(); // 清空引用变量集合（foreach &$v）
-        self.ref_source_name = null;
+        const nested_scope = self.enterNestedFunctionScope();
         self.global_vars = .{};
         self.unbound_global_vars = .{};
         self.current_has_this_param = false;
@@ -11601,8 +11811,11 @@ pub const IRGenerator = struct {
         try self.generateStatement(closure_data.body);
 
         if (!self.isBlockTerminated()) {
+            try self.syncStaticVars();
             self.setTerminator(.{ .ret = null });
         }
+
+        try self.exitNestedFunctionScope(nested_scope, func, entry);
 
         self.var_registers.deinit(self.allocator);
         self.var_registers = prev_var_registers;
@@ -11707,8 +11920,7 @@ pub const IRGenerator = struct {
 
         self.current_function = func;
         self.var_registers = .empty;
-        self.ref_vars.clearRetainingCapacity(); // 清空引用变量集合（foreach &$v）
-        self.ref_source_name = null;
+        const nested_scope = self.enterNestedFunctionScope();
         self.global_vars = .{};
         self.unbound_global_vars = .{};
         self.current_has_this_param = false;
@@ -11732,6 +11944,8 @@ pub const IRGenerator = struct {
         // Arrow function body is an expression that's implicitly returned
         const result_reg = try self.generateExpression(arrow_data.body);
         self.setTerminator(.{ .ret = result_reg });
+
+        try self.exitNestedFunctionScope(nested_scope, func, entry);
 
         self.var_registers.deinit(self.allocator);
         self.var_registers = prev_var_registers;

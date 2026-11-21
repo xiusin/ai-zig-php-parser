@@ -1,6 +1,6 @@
 # fuzzy_scripts_720/pass/ 回归测试报告
 
-测试时间: 2026-11-05 13:59:14
+测试时间: 2026-11-21 10:24:46
 AOT 编译器: /Users/wangjianjun/products/parser/zig-out/bin/php-interpreter
 
 ## 统计
@@ -9,12 +9,9 @@ AOT 编译器: /Users/wangjianjun/products/parser/zig-out/bin/php-interpreter
 |------|------|
 | Total | 68 |
 | Pass | 67 |
-| Fail (Compile) | 0
-0 |
-| Fail (Runtime) | 0
-0 |
-| Fail (Diff) | 0
-0 |
+| Fail (Compile) | 0 |
+| Fail (Runtime) | 0 |
+| Fail (Diff) | 0 |
 | Skip | 1 |
 
 ## 失败明细

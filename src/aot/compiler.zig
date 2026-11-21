@@ -169,6 +169,10 @@ pub const CompileOptions = struct {
     verify_ir: bool = false,
     fallback_on_opt_fail: bool = true,
     pass_overrides: PassOverrides = .{},
+    /// ★P0：匿名类编号基准（多文件编译时按文件分配独立段）
+    anon_class_id_base: u32 = 0,
+    /// ★P0 include/require 静态闭环：多文件模式由合并期改写单元调用
+    multi_file_aot: bool = false,
 
     /// Get the output file path, deriving from input if not specified
     pub fn getOutputPath(self: *const CompileOptions, allocator: Allocator) ![]const u8 {
@@ -607,6 +611,8 @@ pub const AOTCompiler = struct {
             type_inferencer,
             self.diagnostics,
         );
+        self.ir_generator.?.anon_class_id_base = self.options.anon_class_id_base;
+        self.ir_generator.?.multi_file_aot = self.options.multi_file_aot;
 
         // Initialize optimizer
         const optimizer = try self.allocator.create(IROptimizer);
