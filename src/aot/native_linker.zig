@@ -335,6 +335,13 @@ pub const NativeLinker = struct {
     /// ★M3-2：本模块是否含协程调用（.go_spawn / `go(...)`）——只对这类模块插抢占安全点。
     module_has_concurrency: bool = false,
     func_return_types: std.StringHashMap(bool), // 函数名 -> 是否有返回值
+    /// ★P2 生成码瘦身：源文件路径池。setSourceLocation 不再逐次内联长路径字面量，
+    ///   改为 `__aot_src_files[idx]`；连续相同 (file,line) 位置去重（同一线性块内）。
+    source_file_list: std.ArrayListUnmanaged([]const u8) = .empty,
+    source_file_ids: std.StringHashMap(u32),
+    source_files_ready: bool = false,
+    last_src_file: []const u8 = "",
+    last_src_line: u32 = 0,
     /// "Class::method" -> 是否 static。发射侧在 `@"Class::method"` 直调分支绕过运行期查名
     /// （`php_call_static_with_ctx` 的静态性判定够不着），故在此登记静态性，让**编译期直调**与
     /// **运行期查名**两条路共用同一份事实；消息文本仍由运行期 `throwThrowable` 单点构造。
@@ -1782,6 +1789,7 @@ pub const NativeLinker = struct {
             .diagnostics = diagnostics,
             .temp_dir = null,
             .func_return_types = std.StringHashMap(bool).init(allocator),
+            .source_file_ids = std.StringHashMap(u32).init(allocator),
             .method_is_static_map = std.StringHashMap(bool).init(allocator),
             .current_reg_types = null,
             .current_reg_is_value = null,
@@ -1810,6 +1818,8 @@ pub const NativeLinker = struct {
             self.allocator.free(dir);
         }
         self.func_return_types.deinit();
+        self.source_file_ids.deinit();
+        self.source_file_list.deinit(self.allocator);
         self.method_is_static_map.deinit();
         if (self.hoisted_instructions) |*map| {
             map.deinit();
@@ -1920,6 +1930,31 @@ pub const NativeLinker = struct {
             try writer.writeAll("    static_strings_initialized = true;\n");
             try writer.writeAll("}\n\n");
         }
+
+        // ★P2 生成码瘦身：源文件路径池（setSourceLocation 不再逐次内联长路径）
+        self.source_file_list.clearRetainingCapacity();
+        self.source_file_ids.clearRetainingCapacity();
+        self.resetSourceLocDedup();
+        for (ir_module.functions.items) |func| {
+            for (func.blocks.items) |blk| {
+                for (blk.instructions.items) |inst| {
+                    const f = inst.location.file;
+                    if (f.len == 0 or self.source_file_ids.contains(f)) continue;
+                    try self.source_file_ids.put(f, @intCast(self.source_file_list.items.len));
+                    try self.source_file_list.append(self.allocator, f);
+                }
+            }
+        }
+        self.source_files_ready = true;
+        try writer.writeAll("// Source file path pool（★P2：setSourceLocation 路径参数去重）\n");
+        try writer.writeAll("const __aot_src_files = [_][]const u8{\n");
+        for (self.source_file_list.items, 0..) |f, idx| {
+            try writer.print("    // [{d}] {s}\n", .{ idx, f });
+            try writer.writeAll("    \"");
+            try writeZigStringLiteral(writer, f);
+            try writer.writeAll("\",\n");
+        }
+        try writer.writeAll("};\n\n");
 
         // 生成全局变量
         for (ir_module.globals.items) |global| {
@@ -5702,6 +5737,8 @@ pub const NativeLinker = struct {
         try code.appendSlice(self.allocator, "ctx: runtime.Value, args: []const runtime.Value, allocator: std.mem.Allocator) anyerror!runtime.Value {\n");
         try code.appendSlice(self.allocator, "    _ = &ctx;\n");
         try code.appendSlice(self.allocator, "    _ = allocator; // 标记为故意未使用\n");
+        // ★P2 生成码瘦身：新函数从空位置状态开始（跨函数不继承上一函数的去重哨兵）
+        self.resetSourceLocDedup();
         // ★M3-2（D6=A）：函数入口安全点（仅 go 程序；非协程模块生成码逐字不变）。
         if (self.preemptSafepointsEnabled()) {
             try code.appendSlice(self.allocator, "    runtime.preemptCheck();\n");
@@ -9198,6 +9235,8 @@ pub const NativeLinker = struct {
 
             const block = func.blocks.items[i];
             const label = block.label;
+            // ★P2 生成码瘦身：基本块入口复位位置去重哨兵（块内线性路径去重才安全）
+            self.resetSourceLocDedup();
 
             // 检查是否是 foreach 循环
             if (std.mem.startsWith(u8, label, "foreach_cond_")) {
@@ -23150,7 +23189,7 @@ pub const NativeLinker = struct {
 
                         try writer.print("                    if (!__sw_done) {{\n", .{});
                         if (case.source_line > 0) {
-                            try writer.print("                        runtime.setSourceLocation(\"{s}\", {d});\n", .{ src_file, case.source_line });
+                            _ = try self.emitSourceLocation(writer, src_file, case.source_line, "                        ");
                         }
                         try writer.print("                        if (__sw_undef_{d}) runtime.emitWarning(\"Undefined variable {s}\");\n", .{ sw.value.id, sw_var_name.? });
                         try writer.print("                        if (__sw_v == {d}) {{ current_block = {d}; __sw_done = true; }}\n", .{ case.value, case_idx });
@@ -23830,6 +23869,33 @@ pub const NativeLinker = struct {
         try self.generateInstructionSimple(code, inst);
     }
 
+    /// ★P2 生成码瘦身：位置去重状态复位（函数入口/基本块入口调用）。
+    fn resetSourceLocDedup(self: *Self) void {
+        self.last_src_file = "";
+        self.last_src_line = 0;
+    }
+
+    /// ★P2 生成码瘦身：发射 setSourceLocation。
+    ///   - 文件路径走 `__aot_src_files` 池索引（不再逐次内联长路径字面量）；
+    ///   - 连续相同 (file,line) 位置去重（块内线性路径安全；块入口已复位状态）。
+    /// 返回 true＝本次确实发射（调用方据此决定是否同步发 `// file:line` 注释）。
+    fn emitSourceLocation(self: *Self, writer: anytype, file: []const u8, line: u32, indent: []const u8) !bool {
+        if (line == 0 or file.len == 0) return false;
+        if (self.last_src_line == line and std.mem.eql(u8, self.last_src_file, file)) return false;
+        self.last_src_file = file;
+        self.last_src_line = line;
+        if (self.source_files_ready) {
+            if (self.source_file_ids.get(file)) |idx| {
+                try writer.print("{s}runtime.setSourceLocation(__aot_src_files[{d}], {d});\n", .{ indent, idx, line });
+                return true;
+            }
+        }
+        const escaped = try self.escapeString(file);
+        defer self.allocator.free(escaped);
+        try writer.print("{s}runtime.setSourceLocation(\"{s}\", {d});\n", .{ indent, escaped, line });
+        return true;
+    }
+
     fn generateInstructionSimple(self: *Self, code: *std.ArrayList(u8), inst: *const IR.Instruction) !void {
         @setEvalBranchQuota(10000); // 增加编译时求值限制
         // 🔥 LICM: 跳过已提升的指令
@@ -23840,9 +23906,14 @@ pub const NativeLinker = struct {
         var writer = ListWriter{ .list = code, .allocator = self.allocator };
 
         // Add source location comment and set runtime location
-        if (inst.location.line > 0) {
-            try writer.print("    // {s}:{d}\n", .{ inst.location.file, inst.location.line });
-            try writer.print("    runtime.setSourceLocation(\"{s}\", {d});\n", .{ inst.location.file, inst.location.line });
+        // ★P2：连续相同 (file,line) 的注释+调用一并去重；注释中的文件路径压缩为
+        //   `src{池下标}`（池映射见文件头 `__aot_src_files`），避免每条指令重复长路径。
+        if (inst.location.line > 0 and
+            !(self.last_src_line == inst.location.line and std.mem.eql(u8, self.last_src_file, inst.location.file)))
+        {
+            const src_id = self.source_file_ids.get(inst.location.file) orelse 0;
+            try writer.print("    // src{d}:{d}\n", .{ src_id, inst.location.line });
+            _ = try self.emitSourceLocation(writer, inst.location.file, inst.location.line, "    ");
         }
 
         switch (inst.op) {
@@ -24991,7 +25062,7 @@ pub const NativeLinker = struct {
             .mod => |op| {
                 // 设置源码位置，供 Deprecated 警告使用
                 if (inst.location.line > 0) {
-                    try writer.print("    runtime.setSourceLocation(\"{s}\", {d});\n", .{ inst.location.file, inst.location.line });
+                    _ = try self.emitSourceLocation(writer, inst.location.file, inst.location.line, "    ");
                 }
                 if (inst.result) |reg| {
                     const lhs_fallback = if (self.current_register_types) |types|
@@ -27656,7 +27727,7 @@ pub const NativeLinker = struct {
                                 const escaped_func_name = try self.escapeString(op.func_name);
                                 defer self.allocator.free(escaped_func_name);
                                 if (inst.location.line > 0) {
-                                    try writer.print("    runtime.setSourceLocation(\"{s}\", {d});\n", .{ inst.location.file, inst.location.line });
+                                    _ = try self.emitSourceLocation(writer, inst.location.file, inst.location.line, "    ");
                                 }
                                 if (inst.result) |ureg| {
                                     if (self.current_exception_handler != null) {
@@ -37033,7 +37104,7 @@ pub const NativeLinker = struct {
                         const case_idx = self.findBlockIdx(func, case.block);
                         try writer.print("                    if (!__sw_done) {{\n", .{});
                         if (case.source_line > 0) {
-                            try writer.print("                        runtime.setSourceLocation(\"{s}\", {d});\n", .{ src_file2, case.source_line });
+                            _ = try self.emitSourceLocation(writer, src_file2, case.source_line, "                        ");
                         }
                         try writer.print("                        if (__sw_undef_{d}) runtime.emitWarning(\"Undefined variable {s}\");\n", .{ switch_data.value.id, sw_var_name2.? });
                         try writer.print("                        if (__sw_v == {d}) {{ current_block = {d}; __sw_done = true; }}\n", .{ case.value, case_idx });

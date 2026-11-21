@@ -428,6 +428,11 @@ pub const MultiFileCompiler = struct {
         var file_units: std.ArrayListUnmanaged(FileUnit) = .empty;
         defer file_units.deinit(self.allocator);
 
+        // ★P2 生成码瘦身：字符串表跨文件内容去重（同名字符串/路径只保留一份，
+        //   启动期静态字符串池随之减少 PHPString.init 次数与生成码体积）。
+        var string_content_index = std.StringHashMap(usize).init(self.allocator);
+        defer string_content_index.deinit();
+
         // 按依赖优先顺序合并（被 require 文件先、根文件最后），保证类型/块顺序确定。
         for (compile_order, 0..) |file_path, file_idx| {
             const file_result = self.compiled_files.get(file_path) orelse continue;
@@ -451,10 +456,14 @@ pub const MultiFileCompiler = struct {
                 rename_map.deinit();
             }
 
-            // 合并字符串表并记录映射
+            // 合并字符串表并记录映射（内容去重：重复串复用首个新下标）
             for (source_module.string_table.items, 0..) |str, old_idx| {
-                const new_idx = merged.string_table.items.len;
-                try merged.string_table.append(self.allocator, str);
+                const new_idx = string_content_index.get(str) orelse blk: {
+                    const appended = merged.string_table.items.len;
+                    try merged.string_table.append(self.allocator, str);
+                    try string_content_index.put(str, appended);
+                    break :blk appended;
+                };
                 try string_index_map.put(old_idx, new_idx);
             }
 

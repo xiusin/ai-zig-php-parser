@@ -131,6 +131,12 @@ pub const IRGenerator = struct {
     /// ★P0 include/require 静态闭环：多文件模式才把 include 表达式生成为
     ///   文件单元调用（占位名由合并期改写）。单文件模式无改写阶段 ⇒ 明确报错。
     multi_file_aot: bool = false,
+    /// ★P2 生成码瘦身：函数级常量池——相同小整数/布尔值复用同一 SSA 寄存器。
+    ///   池归属按 `const_pool_func`（*Function 身份）惰性隔离：函数切换时清空，
+    ///   避免把上一函数的寄存器编号带进下一函数。
+    const_int_pool: std.AutoHashMapUnmanaged(i64, Register) = .{},
+    const_bool_pool: std.AutoHashMapUnmanaged(bool, Register) = .{},
+    const_pool_func: ?*Function = null,
     /// Current IR module being generated
     module: ?*Module,
     /// Current function being generated
@@ -647,6 +653,17 @@ pub const IRGenerator = struct {
         self.maybe_string_vars.deinit(self.allocator);
         self.maybe_num_vars.deinit(self.allocator);
         self.decl_typedef_map.deinit(self.allocator);
+        self.const_int_pool.deinit(self.allocator);
+        self.const_bool_pool.deinit(self.allocator);
+    }
+
+    /// ★P2 生成码瘦身：进入新函数时清空常量池（寄存器编号是函数内 SSA 身份，
+    ///   跨函数复用会把 A 的 reg_N 带到 B）。
+    fn ensureConstPoolFor(self: *Self) void {
+        if (self.const_pool_func == self.current_function) return;
+        self.const_int_pool.clearRetainingCapacity();
+        self.const_bool_pool.clearRetainingCapacity();
+        self.const_pool_func = self.current_function;
     }
 
     fn flushEntryAllocas(self: *Self, entry_block: *BasicBlock) !void {
@@ -6827,9 +6844,11 @@ pub const IRGenerator = struct {
     /// Generate IR for integer literal
     fn generateLiteralInt(self: *Self, node: *const Node) !Register {
         const value = node.data.literal_int.value;
-
-        // Constant folding: just emit the constant
-        return self.emitWithResult(.{ .const_int = value }, .i64);
+        self.ensureConstPoolFor();
+        if (self.const_int_pool.get(value)) |reg| return reg;
+        const reg = try self.emitWithResult(.{ .const_int = value }, .i64);
+        try self.const_int_pool.put(self.allocator, value, reg);
+        return reg;
     }
 
     /// Generate IR for float literal
@@ -7011,7 +7030,11 @@ pub const IRGenerator = struct {
     fn generateLiteralBool(self: *Self, node: *const Node) !Register {
         // Boolean value is determined by the token
         const is_true = node.main_token.tag == .k_true;
-        return self.emitWithResult(.{ .const_bool = is_true }, .bool);
+        self.ensureConstPoolFor();
+        if (self.const_bool_pool.get(is_true)) |reg| return reg;
+        const reg = try self.emitWithResult(.{ .const_bool = is_true }, .bool);
+        try self.const_bool_pool.put(self.allocator, is_true, reg);
+        return reg;
     }
 
     fn generateMagicConstant(self: *Self, node: *const Node) !Register {
