@@ -34541,11 +34541,99 @@ pub fn php_new_object_named(class_name_val: Value, args_array: Value, allocator:
 ///   ★F-75：`$autoload`／`$local_only`／`$allow_string` 一类参数在 AOT 下**惰性**（模板内 `autoload` 出现 0 次
 ///     ⇒ 无 autoloader；`getenv` 无 SAPI 环境分层），但**必须接收**——旧状是多传一参就 `expected N argument(s),
 ///     found N+1` ⇒ 合法 PHP 编不过（门 ARG 注册）。缺省值由 `builtin_map` 的 `optional_defaults` 声明式补齐。
+///
+/// ★P1（老铁 2026-11-22 授权）：spl_autoload 最小兼容层。
+///   宪法第七节将 spl 列为排除项；本轮仅按授权实现 autoload 注册/注销/查询/手动触发，
+///   其余 spl 面（spl_autoload_extensions / 默认 spl_autoload() 等）不实现。
+///   AOT 类表为编译期静态产物，回调通常无法在运行期新增类；本层保证调用面不 Fatal，
+///   class_exists/interface_exists/trait_exists/enum_exists 未命中时按注册顺序触发回调
+///   （回调内动态 require 会得到 AOT 明确的不支持错误）。
+var spl_autoload_callbacks: std.ArrayListUnmanaged(Value) = .empty;
+var spl_autoload_running: bool = false;
+
+fn triggerSplAutoload(name: []const u8, allocator: Allocator) !void {
+    if (spl_autoload_running or spl_autoload_callbacks.items.len == 0) return;
+    spl_autoload_running = true;
+    defer spl_autoload_running = false;
+
+    const snapshot = try allocator.dupe(Value, spl_autoload_callbacks.items);
+    defer allocator.free(snapshot);
+    const class_str = try PHPString.init(allocator, name);
+    defer class_str.release(allocator);
+    const arg = Value.initString(class_str);
+    for (snapshot) |cb| {
+        _ = try php_invoke_callable(cb, &[_]Value{arg}, allocator);
+        if (findClass(name) != null) return;
+    }
+}
+
+pub fn php_spl_autoload_register(callback: Value, throw_on_fail: Value, prepend: Value, allocator: Allocator) !Value {
+    _ = throw_on_fail;
+    if (callback.isNull()) {
+        // PHP 无参形式注册默认 spl_autoload()（按 include_path 载入文件）；AOT 无该能力，明确抛错。
+        return throwThrowable("Error", "spl_autoload_register() without a callback is not supported by AOT", allocator);
+    }
+    const cb = callback.retain();
+    if (prepend.toBool()) {
+        try spl_autoload_callbacks.insert(allocator, 0, cb);
+    } else {
+        try spl_autoload_callbacks.append(allocator, cb);
+    }
+    return Value.initBool(true);
+}
+
+/// callable 身份比较（spl_autoload_unregister 用）：
+///   - Closure：同一闭包指针；
+///   - 字符串函数名：字节相等；
+///   - 对象方法数组 / 其它数组：php_identical 深比较；
+///   - 对象（__invoke）：同一指针。
+fn callableIdentical(a: Value, b: Value) bool {
+    var av = if (a.isRef()) a.asRef().* else a;
+    var bv = if (b.isRef()) b.asRef().* else b;
+    if (av.isFunction() and bv.isFunction()) return av.asFunction() == bv.asFunction();
+    if (av.isString() and bv.isString()) return std.mem.eql(u8, av.asString().data, bv.asString().data);
+    if (Value_isObject(av) and Value_isObject(bv)) return Value_asObject(av) == Value_asObject(bv);
+    if (av.isArray() and bv.isArray()) {
+        return (php_identical(av, bv) catch return false).toBool();
+    }
+    return false;
+}
+
+pub fn php_spl_autoload_unregister(callback: Value) !Value {
+    var i: usize = 0;
+    while (i < spl_autoload_callbacks.items.len) : (i += 1) {
+        if (callableIdentical(spl_autoload_callbacks.items[i], callback)) {
+            const removed = spl_autoload_callbacks.orderedRemove(i);
+            removed.release(runtime_allocator);
+            return Value.initBool(true);
+        }
+    }
+    return Value.initBool(false);
+}
+
+pub fn php_spl_autoload_functions(allocator: Allocator) !Value {
+    const result = try PHPArray.init(allocator);
+    errdefer result.release(allocator);
+    for (spl_autoload_callbacks.items, 0..) |cb, i| {
+        try result.elements.put(ArrayKey{ .integer = @intCast(i) }, cb.retain());
+    }
+    result.next_index = @intCast(spl_autoload_callbacks.items.len);
+    return Value.initArray(result);
+}
+
+pub fn php_spl_autoload_call(class_name: Value, allocator: Allocator) !Value {
+    if (class_name.isString()) {
+        try triggerSplAutoload(class_name.asString().data, allocator);
+    }
+    return Value.initNull();
+}
+
 pub fn php_class_exists(class_name: Value, autoload: Value, allocator: Allocator) !Value {
-    _ = allocator;
-    _ = autoload;
     if (!class_name.isString()) return Value.initBool(false);
     const name = class_name.asString().data;
+    if (findClass(name) == null and autoload.toBool()) {
+        try triggerSplAutoload(name, allocator);
+    }
     return Value.initBool(findClass(name) != null);
 }
 
@@ -34557,13 +34645,15 @@ pub fn class_exists(ctx: Value, args: []const Value, allocator: Allocator) anyer
 
 /// 检查接口是否存在
 pub fn php_interface_exists(interface_name: Value, autoload: Value, allocator: Allocator) !Value {
-    _ = allocator;
-    _ = autoload;
     if (!interface_name.isString()) return Value.initBool(false);
     const name = interface_name.asString().data;
     // 在class_registry中查找，检查是否为接口
     if (findClass(name)) |meta| {
         return Value.initBool(meta.is_interface);
+    }
+    if (autoload.toBool()) {
+        try triggerSplAutoload(name, allocator);
+        if (findClass(name)) |meta| return Value.initBool(meta.is_interface);
     }
     return Value.initBool(false);
 }
@@ -34576,13 +34666,15 @@ pub fn interface_exists(ctx: Value, args: []const Value, allocator: Allocator) a
 
 /// 检查trait是否存在
 pub fn php_trait_exists(trait_name: Value, autoload: Value, allocator: Allocator) !Value {
-    _ = allocator;
-    _ = autoload;
     if (!trait_name.isString()) return Value.initBool(false);
     const name = trait_name.asString().data;
     // 在class_registry中查找，检查是否为trait
     if (findClass(name)) |meta| {
         return Value.initBool(meta.is_trait);
+    }
+    if (autoload.toBool()) {
+        try triggerSplAutoload(name, allocator);
+        if (findClass(name)) |meta| return Value.initBool(meta.is_trait);
     }
     return Value.initBool(false);
 }
@@ -34595,12 +34687,14 @@ pub fn trait_exists(ctx: Value, args: []const Value, allocator: Allocator) anyer
 
 /// enum_exists(name) -> bool
 pub fn php_enum_exists(name_val: Value, autoload: Value, allocator: Allocator) !Value {
-    _ = allocator;
-    _ = autoload;
     if (!name_val.isString()) return Value.initBool(false);
     const name = name_val.asString().data;
     if (findClass(name)) |meta| {
         return Value.initBool(meta.is_enum);
+    }
+    if (autoload.toBool()) {
+        try triggerSplAutoload(name, allocator);
+        if (findClass(name)) |meta| return Value.initBool(meta.is_enum);
     }
     return Value.initBool(false);
 }

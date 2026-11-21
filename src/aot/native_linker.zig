@@ -4804,6 +4804,11 @@ pub const NativeLinker = struct {
         .{ "get_defined_constants", bi(.{ .runtime_name = "php_get_defined_constants", .needs_allocator = true, .handler_params = 1, .optional_defaults = &.{"runtime.Value.initNull()"} }) },
 
         .{ "class_exists", bi(.{ .runtime_name = "php_class_exists", .needs_allocator = true, .handler_params = 2, .optional_defaults = &.{"runtime.Value.initBool(true)"} }) },
+        // ★P1（老铁 2026-11-22 授权）：spl_autoload 最小兼容层（注册/注销/查询/手动触发）
+        .{ "spl_autoload_register", bi(.{ .runtime_name = "php_spl_autoload_register", .needs_allocator = true, .handler_params = 3, .optional_defaults = &.{ "runtime.Value.initNull()", "runtime.Value.initBool(true)", "runtime.Value.initBool(false)" } }) },
+        .{ "spl_autoload_unregister", bi(.{ .runtime_name = "php_spl_autoload_unregister", .needs_allocator = false }) },
+        .{ "spl_autoload_functions", bi(.{ .runtime_name = "php_spl_autoload_functions", .needs_allocator = true }) },
+        .{ "spl_autoload_call", bi(.{ .runtime_name = "php_spl_autoload_call", .needs_allocator = true }) },
         .{ "enum_exists", bi(.{ .runtime_name = "php_enum_exists", .needs_allocator = true, .handler_params = 2, .optional_defaults = &.{"runtime.Value.initBool(true)"} }) },
         .{ "interface_exists", bi(.{ .runtime_name = "php_interface_exists", .needs_allocator = true, .handler_params = 2, .optional_defaults = &.{"runtime.Value.initBool(true)"} }) },
         .{ "trait_exists", bi(.{ .runtime_name = "php_trait_exists", .needs_allocator = true, .handler_params = 2, .optional_defaults = &.{"runtime.Value.initBool(true)"} }) },
