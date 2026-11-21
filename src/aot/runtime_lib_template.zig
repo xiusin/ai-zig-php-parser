@@ -33892,6 +33892,16 @@ pub fn php_object_set(obj_val: Value, property_name: []const u8, value: Value) !
     return Value.initNull();
 }
 
+/// 新建的属性数组已被 setProperty 存入属性表时，归还本地这份引用。
+/// `__set` 魔法未把值存进属性表（属性表不持有同一数组指针）⇒ 保留本地引用，避免后续使用悬垂。
+fn releaseCreatedPropertyArray(obj: *PHPObject, name: []const u8, prop_val: Value) void {
+    if (obj.properties.get(name)) |stored| {
+        if (stored.isArray() and stored.asArray() == prop_val.asArray()) {
+            prop_val.release(runtime_allocator);
+        }
+    }
+}
+
 /// $obj->prop[] = value — 向对象属性数组追加元素
 pub fn php_property_array_push_with_obj(obj_val: Value, prop_name: Value, value: Value, _: Value) !void {
     if (!Value_isObject(obj_val)) return;
@@ -33899,14 +33909,17 @@ pub fn php_property_array_push_with_obj(obj_val: Value, prop_name: Value, value:
     const name = if (prop_name.isString()) prop_name.asString().data else return;
 
     // 获取属性值
-    var prop_val = obj.getPropertyDirect(name) orelse Value.initNull();
+    var prop_val = obj.properties.get(name) orelse Value.initNull();
 
     // 如果属性不是数组，创建一个新数组
+    var created_prop = false;
     if (!prop_val.isArray()) {
         const arr = try PHPArray.init(runtime_allocator);
         prop_val = Value.initArray(arr);
         try obj.setProperty(name, prop_val);
+        created_prop = true;
     }
+    if (created_prop) releaseCreatedPropertyArray(obj, name, prop_val);
 
     const arr = prop_val.asArray();
     // value 的容器引用由 push 内部 retain 承担（调用方寄存器那份由代码生成侧语句末释放）
@@ -33920,31 +33933,37 @@ pub fn php_property_array_push_key_with_obj(obj_val: Value, prop_name: Value, ke
     const name = if (prop_name.isString()) prop_name.asString().data else return;
 
     // 获取属性值
-    var prop_val = obj.getPropertyDirect(name) orelse Value.initNull();
+    var prop_val = obj.properties.get(name) orelse Value.initNull();
 
     // 如果属性不是数组，创建一个新数组
+    var created_prop = false;
     if (!prop_val.isArray()) {
         const arr = try PHPArray.init(runtime_allocator);
         prop_val = Value.initArray(arr);
         try obj.setProperty(name, prop_val);
+        created_prop = true;
     }
+    if (created_prop) releaseCreatedPropertyArray(obj, name, prop_val);
 
     const arr = prop_val.asArray();
     const arr_key = normalizeArrayKeyFromValue(key);
 
-    // 获取或创建子数组
+    // 获取或创建子数组（arr.get 是借用：旧值由 arr.set 释放数组持有的那份）
     var sub_val = arr.get(arr_key) orelse Value.initNull();
+    var created_sub = false;
     if (sub_val.isNull()) {
         const sub_arr = try PHPArray.init(runtime_allocator);
         sub_val = Value.initArray(sub_arr);
         try arr.set(runtime_allocator, arr_key, sub_val);
+        created_sub = true;
     } else if (!sub_val.isArray()) {
         // 原有值不是数组，替换为新数组
-        sub_val.release(runtime_allocator);
         const sub_arr = try PHPArray.init(runtime_allocator);
         sub_val = Value.initArray(sub_arr);
         try arr.set(runtime_allocator, arr_key, sub_val);
+        created_sub = true;
     }
+    if (created_sub) sub_val.release(runtime_allocator);
 
     // 追加到子数组
     const sub_arr = sub_val.asArray();
@@ -33957,34 +33976,41 @@ pub fn php_property_array_push_key2_with_obj(obj_val: Value, prop_name: Value, k
     const obj = Value_asObject(obj_val);
     const name = if (prop_name.isString()) prop_name.asString().data else return;
 
-    var prop_val = obj.getPropertyDirect(name) orelse Value.initNull();
+    var prop_val = obj.properties.get(name) orelse Value.initNull();
+    var created_prop = false;
     if (!prop_val.isArray()) {
         const arr = try PHPArray.init(runtime_allocator);
         prop_val = Value.initArray(arr);
         try obj.setProperty(name, prop_val);
+        created_prop = true;
     }
+    if (created_prop) releaseCreatedPropertyArray(obj, name, prop_val);
 
     const arr = prop_val.asArray();
     const arr_key1 = normalizeArrayKeyFromValue(key1);
 
     var sub_val = arr.get(arr_key1) orelse Value.initNull();
+    var created_sub = false;
     if (sub_val.isNull() or !sub_val.isArray()) {
-        if (!sub_val.isNull()) sub_val.release(runtime_allocator);
         const sub_arr = try PHPArray.init(runtime_allocator);
         sub_val = Value.initArray(sub_arr);
         try arr.set(runtime_allocator, arr_key1, sub_val);
+        created_sub = true;
     }
+    if (created_sub) sub_val.release(runtime_allocator);
 
     const sub_arr = sub_val.asArray();
     const arr_key2 = normalizeArrayKeyFromValue(key2);
 
     var sub2_val = sub_arr.get(arr_key2) orelse Value.initNull();
+    var created_sub2 = false;
     if (sub2_val.isNull() or !sub2_val.isArray()) {
-        if (!sub2_val.isNull()) sub2_val.release(runtime_allocator);
         const sub2_arr = try PHPArray.init(runtime_allocator);
         sub2_val = Value.initArray(sub2_arr);
         try sub_arr.set(runtime_allocator, arr_key2, sub2_val);
+        created_sub2 = true;
     }
+    if (created_sub2) sub2_val.release(runtime_allocator);
 
     const sub2_arr = sub2_val.asArray();
     try sub2_arr.push(runtime_allocator, value);
@@ -33996,23 +34022,28 @@ pub fn php_property_array_set_key2_with_obj(obj_val: Value, prop_name: Value, ke
     const obj = Value_asObject(obj_val);
     const name = if (prop_name.isString()) prop_name.asString().data else return;
 
-    var prop_val = obj.getPropertyDirect(name) orelse Value.initNull();
+    var prop_val = obj.properties.get(name) orelse Value.initNull();
+    var created_prop = false;
     if (!prop_val.isArray()) {
         const arr = try PHPArray.init(runtime_allocator);
         prop_val = Value.initArray(arr);
         try obj.setProperty(name, prop_val);
+        created_prop = true;
     }
+    if (created_prop) releaseCreatedPropertyArray(obj, name, prop_val);
 
     const arr = prop_val.asArray();
     const arr_key1 = normalizeArrayKeyFromValue(key1);
 
     var sub_val = arr.get(arr_key1) orelse Value.initNull();
+    var created_sub = false;
     if (sub_val.isNull() or !sub_val.isArray()) {
-        if (!sub_val.isNull()) sub_val.release(runtime_allocator);
         const sub_arr = try PHPArray.init(runtime_allocator);
         sub_val = Value.initArray(sub_arr);
         try arr.set(runtime_allocator, arr_key1, sub_val);
+        created_sub = true;
     }
+    if (created_sub) sub_val.release(runtime_allocator);
 
     const sub_arr = sub_val.asArray();
     const arr_key2 = normalizeArrayKeyFromValue(key2);
@@ -34024,14 +34055,17 @@ pub fn php_property_array_set_with_obj(obj_val: Value, prop_name: Value, key: Va
     const name = if (prop_name.isString()) prop_name.asString().data else return;
 
     // 获取属性值
-    var prop_val = obj.getPropertyDirect(name) orelse Value.initNull();
+    var prop_val = obj.properties.get(name) orelse Value.initNull();
 
     // 如果属性不是数组，创建一个新数组
+    var created_prop = false;
     if (!prop_val.isArray()) {
         const arr = try PHPArray.init(runtime_allocator);
         prop_val = Value.initArray(arr);
         try obj.setProperty(name, prop_val);
+        created_prop = true;
     }
+    if (created_prop) releaseCreatedPropertyArray(obj, name, prop_val);
 
     const arr = prop_val.asArray();
     const arr_key = normalizeArrayKeyFromValue(key);

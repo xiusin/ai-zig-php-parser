@@ -23176,11 +23176,15 @@ pub const NativeLinker = struct {
                 try used_regs.append(self.allocator, op.value.id);
             },
             // call 可能消费参数（如 php_array_iter_free），不释放 args；
-            // 例外：属性数组写族内部对 value 只 retain 进容器 ⇒ value 寄存器这份独立可放。
+            // 例外：属性数组写族内部对 value 只 retain 进容器 ⇒ value 寄存器这份独立可放；
+            //   ★AOT-CODEGEN-017 续：接收者 obj（args[0]）同理——getGlobal 临时判死即还应。
             .call => |op| {
                 if (propertyArrayWriteValueArg(op.func_name)) |arg_idx| {
                     if (arg_idx < op.args.len) {
                         try used_regs.append(self.allocator, op.args[arg_idx].id);
+                    }
+                    if (op.args.len > 0) {
+                        try used_regs.append(self.allocator, op.args[0].id);
                     }
                 }
             },
@@ -23223,18 +23227,24 @@ pub const NativeLinker = struct {
             // array_set: array 被 COW 修改，不释放；value 由数组 set 内部 retain 一份
             //   ⇒ 寄存器这份独立，liveness 判死即还应（与 global_set/static_property_set 同口径）。
             //   否则 `$a[0] = new X()` 的对象引用滞留到帧清理，__destruct 时机整体后移。
+            //   ★AOT-CODEGEN-017 续：array 接收者若是 load/getGlobal 的临时（非 alloca），
+            //   寄存器这份同样独立 ⇒ 判死即还应（否则宿主对象析构滞后到帧尾）。
             .array_set => |op| {
                 try used_regs.append(self.allocator, op.value.id);
+                try used_regs.append(self.allocator, op.array.id);
             },
             // array_set_nested: outer_array 被修改，不释放；value 由 setByValue 内部 retain
             //   ⇒ 寄存器这份独立，liveness 判死即还应（嵌套字面量 `['x'=>['y'=>new X()]]` 同因）。
             .array_set_nested => |op| {
                 try used_regs.append(self.allocator, op.value.id);
+                try used_regs.append(self.allocator, op.outer_array.id);
             },
             // array_push: array 被 COW 修改，不释放；value 同 array_set 由容器 retain 一份。
             //   `[new X()]` / `$a[] = new X()` 的临时对象在 push 后即应可析构（PHP 语句末销毁）。
+            //   ★AOT-CODEGEN-017 续：array 临时接收者同 array_set 口径。
             .array_push => |op| {
                 try used_regs.append(self.allocator, op.value.id);
+                try used_regs.append(self.allocator, op.array.id);
             },
             .array_key_exists => |op| {
                 try used_regs.append(self.allocator, op.array.id);
@@ -23264,8 +23274,11 @@ pub const NativeLinker = struct {
             },
             // property_set 的 object 可能被修改，不释放；value 由 setProperty 内部 retain
             //   ⇒ 寄存器这份独立，liveness 判死即还应（`$h->p = new X()` 的对象语句末可析构）。
+            //   ★AOT-CODEGEN-017 续：object 若是 getGlobal 临时（非 alloca/$this），
+            //   寄存器这份独立 ⇒ 判死即还应（否则 `$h->p = ...; unset($h)` 宿主析构滞后）。
             .property_set => |op| {
                 try used_regs.append(self.allocator, op.value.id);
+                try used_regs.append(self.allocator, op.object.id);
             },
             // method_call: args 可能被消费（不释放）；receiver 不由 php_object_call 消费，
             // 且 `$this` 返回路径会在 .ret 处 retain ⇒ receiver 临时值死亡后可安全释放。
