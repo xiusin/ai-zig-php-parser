@@ -172,6 +172,12 @@ pub const IRGenerator = struct {
     constant_cache: std.StringHashMapUnmanaged(TypeDef.ConstantValue),
     /// 全局变量集合（在函数中通过 global 声明的变量）
     global_vars: std.StringHashMapUnmanaged(void),
+    /// ★AOT-CODEGEN-017 二期 B：本函数内 `global $x` 绑定已被 unset 解除的变量集合。
+    ///   PHP 语义：`global $x; unset($x)` 只解除当前作用域的引用绑定，全局槽保留；
+    ///   此后本函数对 `$x` 的读（无局部槽）= 未定义 ⇒ null，写 ⇒ 新建局部变量，isset ⇒ false。
+    ///   编译期流不敏感：分支内 unset 同样标记（与 global_vars 同为保守近似）。
+    ///   `global $x` 重新声明 ⇒ 重新绑定（移出集合）；函数出口清空。
+    unbound_global_vars: std.StringHashMapUnmanaged(void),
     /// 静态变量集合（在函数中通过 static 声明的变量）
     static_vars: std.StringHashMapUnmanaged(void),
     /// ★015-续：最近一次赋值为 null（或 unset）的变量集合。
@@ -374,6 +380,7 @@ pub const IRGenerator = struct {
             .finally_stack = .empty,
             .constant_cache = .{},
             .global_vars = .{},
+            .unbound_global_vars = .{},
             .static_vars = .{},
             .maybe_null_vars = .{},
             .maybe_string_vars = .{},
@@ -626,6 +633,7 @@ pub const IRGenerator = struct {
         self.constant_cache.deinit(self.allocator);
 
         self.global_vars.deinit(self.allocator);
+        self.unbound_global_vars.deinit(self.allocator);
         self.maybe_null_vars.deinit(self.allocator);
         self.maybe_string_vars.deinit(self.allocator);
         self.maybe_num_vars.deinit(self.allocator);
@@ -1008,7 +1016,11 @@ pub const IRGenerator = struct {
         // 在 __main__ 中赋值的变量会同时 global_set + store 到 alloca
         // 读取时应使用 global_get 而非 load，
         // 否则 mem2reg 会用初始值替换 load，导致循环条件被错误折叠
-        const is_global = self.global_vars.contains(var_name);
+        // ★017-B：`global $x; unset($x)` 后绑定已解除 —— 不得再读全局槽（全局仍保留旧值）。
+        //   有局部槽（unset 后重新赋值建出）⇒ 读局部；无局部槽 ⇒ 按未定义变量返回 null
+        //   （PHP 的「Undefined variable」读告警暂不发射，登记为工单残余）。
+        const is_unbound_global = self.unbound_global_vars.contains(var_name);
+        const is_global = self.global_vars.contains(var_name) and !is_unbound_global;
 
         if (is_global) {
             return self.emitWithResult(.{ .global_get = .{ .name = var_name } }, .php_value);
@@ -1023,6 +1035,10 @@ pub const IRGenerator = struct {
 
             // Load the value from the variable
             return self.emitWithResult(.{ .load = .{ .ptr = ptr_reg, .type_ = pointed_type } }, pointed_type);
+        }
+
+        if (is_unbound_global) {
+            return self.emitWithResult(.{ .const_null = {} }, .php_value);
         }
 
         // 如果变量不在局部作用域，尝试从全局表读取
@@ -1442,6 +1458,8 @@ pub const IRGenerator = struct {
         }
         // 清空全局变量集合，为下一个函数准备
         self.global_vars.clearRetainingCapacity();
+        // ★017-B：unbound 绑定是函数内状态，同样不得跨函数泄漏
+        self.unbound_global_vars.clearRetainingCapacity();
 
         // Restore previous context
         self.var_registers.deinit(self.allocator);
@@ -5153,7 +5171,10 @@ pub const IRGenerator = struct {
                     _ = try self.emit(.{ .store = .{ .ptr = var_reg, .value = value_reg } }, null);
                 } else {
                     // 检查是否是全局变量或在 __main__ 函数中
-                    const is_global = self.global_vars.contains(var_name);
+                    // ★017-B：`global $x; unset($x)` 后绑定已解除 ⇒ 本函数内的赋值新建局部变量，
+                    //   不得写穿全局槽（全局保留 unset 前的旧值）。
+                    const is_global = self.global_vars.contains(var_name) and
+                        !self.unbound_global_vars.contains(var_name);
                     const is_static = self.static_vars.contains(var_name);
                     const is_main = if (self.current_function) |func| std.mem.eql(u8, func.name, "__main__") else false;
 
@@ -5988,7 +6009,9 @@ pub const IRGenerator = struct {
                         } }, null);
                     }
                 } else {
-                    const is_global = self.global_vars.contains(var_name);
+                    // ★017-B：解绑后的 `global` 名按普通局部变量存储（`$g ??= v` 同口径）
+                    const is_global = self.global_vars.contains(var_name) and
+                        !self.unbound_global_vars.contains(var_name);
                     const is_main = if (self.current_function) |func| std.mem.eql(u8, func.name, "__main__") else false;
                     if (is_global or is_main) {
                         _ = try self.emit(.{ .global_set = .{ .name = var_name, .value = value_reg } }, null);
@@ -6125,7 +6148,10 @@ pub const IRGenerator = struct {
                     } }, null);
                 } else {
                     // 检查是否是全局变量或在 __main__ 函数中
-                    const is_global = self.global_vars.contains(var_name);
+                    // ★017-B：`global $x; unset($x)` 后绑定已解除 ⇒ 本函数内的赋值新建局部变量，
+                    //   不得写穿全局槽（全局保留 unset 前的旧值）。
+                    const is_global = self.global_vars.contains(var_name) and
+                        !self.unbound_global_vars.contains(var_name);
                     const is_main = if (self.current_function) |func| std.mem.eql(u8, func.name, "__main__") else false;
 
                     if (is_global or is_main) {
@@ -6219,7 +6245,9 @@ pub const IRGenerator = struct {
 
     /// 统一的变量存储：全局变量用 global.set，局部变量用 store
     fn emitVariableStore(self: *Self, var_name: []const u8, value_reg: Register) !void {
-        const is_global = self.global_vars.contains(var_name);
+        // ★017-B：解绑后的 `global` 名按普通局部变量存储（不写穿全局槽）
+        const is_global = self.global_vars.contains(var_name) and
+            !self.unbound_global_vars.contains(var_name);
         const is_main = if (self.current_function) |func| std.mem.eql(u8, func.name, "__main__") else false;
 
         if (is_global or is_main) {
@@ -6352,6 +6380,8 @@ pub const IRGenerator = struct {
                 const var_name = self.getString(var_node.data.variable.name);
                 // 标记为全局变量
                 try self.global_vars.put(self.allocator, var_name, {});
+                // ★017-B：重新 `global $x` 声明 ⇒ 重新建立局部绑定，清除此前的解绑状态
+                _ = self.unbound_global_vars.remove(var_name);
             }
         }
     }
@@ -6582,7 +6612,9 @@ pub const IRGenerator = struct {
                                 } }, null);
                             }
                         } else {
-                            const is_global = self.global_vars.contains(var_name);
+                            // ★017-B：解绑后的 `global` 名按普通局部变量处理（与赋值主路径同口径）
+                            const is_global = self.global_vars.contains(var_name) and
+                                !self.unbound_global_vars.contains(var_name);
                             const is_main = if (self.current_function) |func| std.mem.eql(u8, func.name, "__main__") else false;
                             if (is_global or is_main) {
                                 _ = try self.emit(.{ .global_set = .{ .name = var_name, .value = result_reg } }, null);
@@ -7534,7 +7566,12 @@ pub const IRGenerator = struct {
         // 写回根变量存储（读写必须同源，否则循环内累加丢值）：
         //   已定义局部（有 var register，且非 main）⇒ store 回 alloca；
         //   未定义局部 / main / 已声明全局 ⇒ global_set（读路径未定义局部亦回落 global_get）。
-        if (!is_main and !self.global_vars.contains(root_name) and self.lookupVarRegister(root_name) != null) {
+        // ★017-B：解绑后的 `global` 名读路径不再回落全局槽（generateVariable 返回 null），
+        //   故写回必须新建局部根，保持读写同源。
+        if (!is_main and self.unbound_global_vars.contains(root_name)) {
+            const var_reg = try self.getOrCreateVarRegister(root_name, base.type_);
+            _ = try self.emit(.{ .store = .{ .ptr = var_reg, .value = base } }, null);
+        } else if (!is_main and !self.global_vars.contains(root_name) and self.lookupVarRegister(root_name) != null) {
             const var_reg = try self.getOrCreateVarRegister(root_name, base.type_);
             _ = try self.emit(.{ .store = .{ .ptr = var_reg, .value = base } }, null);
         } else {
@@ -7655,7 +7692,10 @@ pub const IRGenerator = struct {
                     }
                 } else {
                     // 检查是否是全局变量或在 __main__ 函数中
-                    const is_global = self.global_vars.contains(var_name);
+                    // ★017-B：`global $x; unset($x)` 后绑定已解除 ⇒ 本函数内的赋值新建局部变量，
+                    //   不得写穿全局槽（全局保留 unset 前的旧值）。
+                    const is_global = self.global_vars.contains(var_name) and
+                        !self.unbound_global_vars.contains(var_name);
                     const is_main = if (self.current_function) |func| std.mem.eql(u8, func.name, "__main__") else false;
 
                     if (is_global or is_main) {
@@ -7663,6 +7703,10 @@ pub const IRGenerator = struct {
                         _ = try self.emit(.{ .global_set = .{ .name = var_name, .value = new_value } }, null);
                     } else if (self.lookupVarRegister(var_name)) |ptr_reg| {
                         _ = try self.emit(.{ .store = .{ .ptr = ptr_reg, .value = new_value } }, null);
+                    } else {
+                        // ★017-B：`global $x; unset($x); ++$x` ⇒ 新建局部变量（PHP 未定义变量自增 = 1）
+                        const var_reg = try self.getOrCreateVarRegister(var_name, new_value.type_);
+                        _ = try self.emit(.{ .store = .{ .ptr = var_reg, .value = new_value } }, null);
                     }
                 }
             } else if (expr_node) |en| {
@@ -7803,7 +7847,9 @@ pub const IRGenerator = struct {
                         }
                     } else {
                         // 检查是否是全局变量或在 __main__ 函数中
-                        const is_global = self.global_vars.contains(var_name);
+                        // ★017-B：`global $x; unset($x)` 后绑定已解除 ⇒ 本函数内新建局部变量
+                        const is_global = self.global_vars.contains(var_name) and
+                            !self.unbound_global_vars.contains(var_name);
                         const is_main = if (self.current_function) |func| std.mem.eql(u8, func.name, "__main__") else false;
 
                         if (is_global or is_main) {
@@ -7811,6 +7857,10 @@ pub const IRGenerator = struct {
                             _ = try self.emit(.{ .global_set = .{ .name = var_name, .value = new_value } }, null);
                         } else if (self.lookupVarRegister(var_name)) |ptr_reg| {
                             _ = try self.emit(.{ .store = .{ .ptr = ptr_reg, .value = new_value } }, null);
+                        } else {
+                            // 未定义变量自增/自减 ⇒ 新建局部变量（PHP：null++ = 1）
+                            const var_reg = try self.getOrCreateVarRegister(var_name, new_value.type_);
+                            _ = try self.emit(.{ .store = .{ .ptr = var_reg, .value = new_value } }, null);
                         }
                     }
                 },
@@ -7982,6 +8032,10 @@ pub const IRGenerator = struct {
                     const false_reg = try self.emitWithResult(.{ .const_bool = false }, .php_value);
                     return self.emitWithResult(.{ .eq = .{ .lhs = is_null_reg, .rhs = false_reg } }, .php_value);
                 }
+                // ★017-B：`global $x; unset($x)` 后无局部槽 ⇒ isset 为 false（PHP 不告警）
+                if (self.unbound_global_vars.contains(var_name)) {
+                    return self.emitWithResult(.{ .const_bool = false }, .php_value);
+                }
                 const name_reg = try self.emitPropertyNameValue(var_name);
                 const call_args = try self.allocator.alloc(Register, 1);
                 call_args[0] = name_reg;
@@ -8033,6 +8087,11 @@ pub const IRGenerator = struct {
         if (node.tag == .variable) {
             const var_name = self.getString(node.data.variable.name);
             if (self.getVarRegister(var_name) == null) {
+                // ★017-B：`global $x; unset($x)` 后绑定解除 ⇒ 静默基值为 null，
+                //   不得读回全局槽的旧值（isset/empty 链据此自然为 false/true）。
+                if (self.unbound_global_vars.contains(var_name)) {
+                    return self.emitWithResult(.{ .const_null = {} }, .php_value);
+                }
                 return self.emitWithResult(.{ .global_get = .{ .name = var_name, .no_warn = true } }, .php_value);
             }
         }
@@ -8454,6 +8513,11 @@ pub const IRGenerator = struct {
                     // 仅全局变量需要特殊处理（避免 getGlobalVar 的未定义变量警告）
                     // 局部变量走原有路径（直接读寄存器，无警告问题）
                     if (self.getVarRegister(var_name) == null) {
+                        // ★017-B：`global $x; unset($x)` 后绑定解除且无局部槽 ⇒ isset 为 false
+                        // （不得回落 php_isset_var 读全局槽，全局仍保留旧值）。
+                        if (self.unbound_global_vars.contains(var_name)) {
+                            return self.emitWithResult(.{ .const_bool = false }, .php_value);
+                        }
                         // 全局变量：使用 getGlobalVarNoWarn 避免警告
                         const name_reg = try self.emitPropertyNameValue(var_name);
                         const isset_args = try self.allocator.alloc(Register, 1);
@@ -8515,6 +8579,10 @@ pub const IRGenerator = struct {
                 if (call_data.args.len == 1 and arg_node != null and arg_node.?.tag == .variable) {
                     const var_name = self.getString(arg_node.?.data.variable.name);
                     if (self.getVarRegister(var_name) == null) {
+                        // ★017-B：`global $x; unset($x)` 后 empty($x) 为 true（同 isset 口径）
+                        if (self.unbound_global_vars.contains(var_name)) {
+                            return self.emitWithResult(.{ .const_bool = true }, .php_value);
+                        }
                         const name_reg = try self.emitPropertyNameValue(var_name);
                         const var_args = try self.allocator.alloc(Register, 1);
                         var_args[0] = name_reg;
@@ -8640,6 +8708,10 @@ pub const IRGenerator = struct {
                                     .args = unset_args,
                                     .return_type = .php_value,
                                 } }, .php_value);
+                            } else if (self.global_vars.contains(var_name)) {
+                                // ★017-B：`global $x; unset($x)` ⇒ 只解除本函数绑定，全局槽保留。
+                                //   此后本函数：读 $x = 未定义（null）、写 $x = 新建局部、isset = false。
+                                try self.unbound_global_vars.put(self.allocator, var_name, {});
                             }
                         }
 
@@ -11476,6 +11548,7 @@ pub const IRGenerator = struct {
         const prev_block = self.current_block;
         const prev_var_registers = self.var_registers;
         const prev_global_vars = self.global_vars;
+        const prev_unbound_global_vars = self.unbound_global_vars;
         const prev_has_this = self.current_has_this_param;
         const prev_try_stack = self.try_stack;
         const prev_finally_stack = self.finally_stack;
@@ -11499,6 +11572,7 @@ pub const IRGenerator = struct {
         self.ref_vars.clearRetainingCapacity(); // 清空引用变量集合（foreach &$v）
         self.ref_source_name = null;
         self.global_vars = .{};
+        self.unbound_global_vars = .{};
         self.current_has_this_param = false;
         // 闭包是独立函数：清除父函数的 try/catch 上下文，
         // 防止闭包内 block 继承父函数异常处理器（导致 throw 跳转到不存在的 block）
@@ -11534,6 +11608,8 @@ pub const IRGenerator = struct {
         self.var_registers = prev_var_registers;
         self.global_vars.deinit(self.allocator);
         self.global_vars = prev_global_vars;
+        self.unbound_global_vars.deinit(self.allocator);
+        self.unbound_global_vars = prev_unbound_global_vars;
         self.try_stack.deinit(self.allocator);
         self.try_stack = prev_try_stack;
         self.finally_stack.deinit(self.allocator);
@@ -11611,6 +11687,7 @@ pub const IRGenerator = struct {
         const prev_block = self.current_block;
         const prev_var_registers = self.var_registers;
         const prev_global_vars = self.global_vars;
+        const prev_unbound_global_vars = self.unbound_global_vars;
         const prev_has_this = self.current_has_this_param;
         const prev_try_stack = self.try_stack;
         const prev_finally_stack = self.finally_stack;
@@ -11633,6 +11710,7 @@ pub const IRGenerator = struct {
         self.ref_vars.clearRetainingCapacity(); // 清空引用变量集合（foreach &$v）
         self.ref_source_name = null;
         self.global_vars = .{};
+        self.unbound_global_vars = .{};
         self.current_has_this_param = false;
         // 箭头函数是独立函数：清除父函数的 try/catch 上下文
         self.try_stack = .empty;
@@ -11659,6 +11737,8 @@ pub const IRGenerator = struct {
         self.var_registers = prev_var_registers;
         self.global_vars.deinit(self.allocator);
         self.global_vars = prev_global_vars;
+        self.unbound_global_vars.deinit(self.allocator);
+        self.unbound_global_vars = prev_unbound_global_vars;
         self.try_stack.deinit(self.allocator);
         self.try_stack = prev_try_stack;
         self.finally_stack.deinit(self.allocator);
