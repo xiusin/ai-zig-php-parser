@@ -3582,7 +3582,7 @@ pub const IROptimizer = struct {
         _ = self;
         return switch (inst.op) {
             .global_get => |op| !op.no_warn,
-            .global_get_dynamic => true,
+            .global_get_dynamic => |op| !op.no_warn,
             .load => |op| func.var_names.contains(op.ptr.id),
             else => false,
         };

@@ -40,6 +40,9 @@ pub const Module = struct {
     /// ★F-35（R-334）：源文件 `declare(strict_types=1)` 位——返回值类型校验 strict/coerce 分流依据
     ///   （PHP 语义：strict_types 只允许文件首句 ⇒ 模块级单 bit 完备；parser 记录、irg 写入、nlk 读取）。
     strict_types: bool = false,
+    /// ★AOT-CODEGEN-026：静态属性数组中的 PHP 文件路径候选（Composer `$files` 形态）。
+    ///   多文件编译器据此把文件并入编译图，运行期 `require $var` 按路径分派到已编译单元。
+    static_include_candidates: std.ArrayListUnmanaged([]const u8) = .empty,
 
     const Self = @This();
 
@@ -89,6 +92,12 @@ pub const Module = struct {
             self.allocator.free(str);
         }
         self.string_table.deinit(self.allocator);
+
+        // ★AOT-CODEGEN-026：动态 include 候选路径
+        for (self.static_include_candidates.items) |cand| {
+            self.allocator.free(cand);
+        }
+        self.static_include_candidates.deinit(self.allocator);
     }
 
     /// Add a function to the module (replaces existing if duplicate name)
@@ -889,6 +898,8 @@ pub const Instruction = struct {
             /// ★告警语义：`via_globals=true` ⇒ 缺失时发「Undefined global variable $x」
             /// （`$GLOBALS[k]` 读），否则「Undefined variable $x」（`$$name` 等）。
             via_globals: bool = false,
+            /// ★AOT-CODEGEN-026：empty/isset 语境的静默读（缺失不告警）。
+            no_warn: bool = false,
         },
         /// Set global variable dynamically (variable variable)
         global_set_dynamic: struct { name_reg: Register, value: Register },

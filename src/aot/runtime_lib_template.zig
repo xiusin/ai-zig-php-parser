@@ -4288,6 +4288,7 @@ const builtin_function_map = std.StaticStringMap(BuiltinFn).initComptime(.{
     .{ "gc_enable", wrapBuiltin_gc_enable },
     .{ "gc_collect_cycles", wrapBuiltin_gc_collect_cycles },
     .{ "ini_get", wrapBuiltin_ini_get },
+    .{ "headers_sent", wrapBuiltin_headers_sent },
     .{ "getrusage", wrapBuiltin_getrusage },
     .{ "json_decode", wrapBuiltin_json_decode },
     .{ "json_last_error_msg", wrapBuiltin_json_last_error_msg },
@@ -10062,10 +10063,17 @@ fn q4WriteFh(res: *Value.PHPResource, fh: *std.Io.File, bytes: []const u8) !usiz
     return written;
 }
 
+/// ★AOT-CODEGEN-026：headers_sent() 状态——stdout 首次输出后变真（PHP CLI 实测）。
+var q4_headers_output_started: bool = false;
+
 /// 单次 write(2)（Zig 0.17 无 std.posix.write ⇒ libc 直调 + errno 归类）。
 fn q4WriteFd(fd: std.posix.fd_t, bytes: []const u8) !usize {
     const n = std.c.write(fd, bytes.ptr, bytes.len);
-    if (n >= 0) return @intCast(n);
+    if (n >= 0) {
+        // ★AOT-CODEGEN-026：stdout 一旦有输出，headers_sent() 即变真（PHP CLI 实测）。
+        if (fd == 1 and n > 0) q4_headers_output_started = true;
+        return @intCast(n);
+    }
     return switch (std.c._errno().*) {
         @intFromEnum(std.c.E.AGAIN) => error.WouldBlock,
         @intFromEnum(std.c.E.INTR) => error.Interrupted,
@@ -10151,6 +10159,7 @@ fn q4BufferedByte(res: *Value.PHPResource, fh: *std.Io.File, allocator: Allocato
 /// stdout 背压（慢消费者）不再卡死整个调度器；无协程或重定向到普通文件 ⇒ 一次直写（等价旧路径）。
 /// 诊断/致命路径仍走 fileWriteAll —— 那里让出会把 fatal 打印挂进调度器。
 fn q4OutputWrite(bytes: []const u8) void {
+    if (bytes.len > 0) q4_headers_output_started = true;
     if (!concurrency.ioYieldActive() or q4StdFdAlwaysReady(1)) {
         _ = std.posix.system.write(1, bytes.ptr, bytes.len);
         return;
@@ -12402,6 +12411,19 @@ pub fn php_ini_get(args: []const Value, allocator: Allocator) !Value {
     return Value.initBool(false);
 }
 
+pub fn php_headers_sent(args: []const Value, allocator: Allocator) !Value {
+    _ = allocator;
+    // PHP CLI 实测：无输出 ⇒ false；stdout 已有输出 ⇒ true。by-ref 的
+    // headers_sent(&$file, &$line) 出参在本运行时暂不物化（CLI 场景未消费）。
+    if (args.len > 2) return error.InvalidArgumentCount;
+    return Value.initBool(q4_headers_output_started);
+}
+
+fn wrapBuiltin_headers_sent(ctx: Value, args: []const Value, allocator: Allocator) !Value {
+    _ = ctx;
+    return php_headers_sent(args, allocator);
+}
+
 pub fn php_getrusage(args: []const Value, allocator: Allocator) !Value {
     if (args.len > 1) return error.InvalidArgumentCount;
 
@@ -13012,6 +13034,28 @@ pub fn php_include_dynamic_unsupported(path_val: Value, allocator: Allocator) !V
         .{shown},
     ) catch "include/require with dynamic path is not supported by AOT runtime";
     return throwThrowable("Error", msg, allocator);
+}
+
+/// ★AOT-CODEGEN-026：运行期动态 include 分派钩子——生成码 main 模板在启动期挂载，
+///   path → 已编译文件单元的映射表由编译期静态收集（Composer `$files` 形态）。
+///   返回 null ＝ 路径不在已编译单元集合内（回落旧错误路径）。
+pub var q4_dynamic_include_dispatch: ?*const fn (path: []const u8, is_once: bool) ?anyerror!Value = null;
+
+fn phpIncludeDynamic(path_val: Value, is_once: bool, allocator: Allocator) !Value {
+    if (q4_dynamic_include_dispatch) |dispatch| {
+        if (path_val.isString()) {
+            if (dispatch(path_val.asString().data, is_once)) |res| return res;
+        }
+    }
+    return php_include_dynamic_unsupported(path_val, allocator);
+}
+
+pub fn php_include_dynamic(path_val: Value, allocator: Allocator) !Value {
+    return phpIncludeDynamic(path_val, false, allocator);
+}
+
+pub fn php_include_dynamic_once(path_val: Value, allocator: Allocator) !Value {
+    return phpIncludeDynamic(path_val, true, allocator);
 }
 
 /// ★R-339（§264 数组元素引用）：产物侧全局槽 Ref 化钩子（main.zig 模板初始化时挂载）。

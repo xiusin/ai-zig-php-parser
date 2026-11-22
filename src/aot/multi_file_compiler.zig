@@ -54,6 +54,12 @@ pub const MultiFileCompiler = struct {
     dependency_resolver: *DependencyResolver,
     compiled_files: std.StringHashMap(FileCompileResult),
     merged_module: ?*IR.Module,
+    /// ★AOT-CODEGEN-026：静态路径数组候选（原始路径串）→ 已并入编译图
+    dynamic_include_paths: std.StringHashMap(void),
+    /// ★AOT-CODEGEN-026：动态候选新并入的编译单元（原始路径串）
+    extra_compile_order: std.ArrayListUnmanaged([]const u8),
+    /// ★AOT-CODEGEN-026：传给 NativeLinker 的动态 include 分派表
+    dynamic_units: std.ArrayListUnmanaged(NativeLinkerMod.IncludeUnit),
 
     const Self = @This();
 
@@ -74,11 +80,17 @@ pub const MultiFileCompiler = struct {
             .dependency_resolver = try DependencyResolver.init(allocator, io, cwd, diagnostics),
             .compiled_files = std.StringHashMap(FileCompileResult).init(allocator),
             .merged_module = null,
+            .dynamic_include_paths = std.StringHashMap(void).init(allocator),
+            .extra_compile_order = .empty,
+            .dynamic_units = .empty,
         };
     }
 
     /// 清理
     pub fn deinit(self: *Self) void {
+        self.dynamic_include_paths.deinit();
+        self.extra_compile_order.deinit(self.allocator);
+        self.dynamic_units.deinit(self.allocator);
         // 1. 清理 dependency_resolver
         self.dependency_resolver.deinit();
         self.allocator.destroy(self.dependency_resolver);
@@ -131,16 +143,32 @@ pub const MultiFileCompiler = struct {
             files_compiled += 1;
         }
 
+        // ★AOT-CODEGEN-026：静态路径数组候选（Composer `$files` 形态）并入编译图，
+        //   使运行期 `require $var` 能按路径分派到已编译单元。
+        try self.expandStaticIncludeCandidates();
+        files_compiled += self.extra_compile_order.items.len;
+
         // 3. 合并模块
         if (self.options.verbose) {
             std.debug.print("Merging IR modules...\n", .{});
+        }
+
+        // 合并顺序：原拓扑序（根文件固定最后）+ 动态候选单元（插在根之前）。
+        var all_files: std.ArrayListUnmanaged([]const u8) = .empty;
+        defer all_files.deinit(self.allocator);
+        if (compile_order.len > 0) {
+            try all_files.appendSlice(self.allocator, compile_order[0 .. compile_order.len - 1]);
+        }
+        try all_files.appendSlice(self.allocator, self.extra_compile_order.items);
+        if (compile_order.len > 0) {
+            try all_files.append(self.allocator, compile_order[compile_order.len - 1]);
         }
 
         // ★P0：静态 include 语义下，各文件 __main__ 会在入口前按序执行以登记延迟类；
         //   仅按 require 图的拓扑序不够（无静态 require 的类文件顺序来自哈希表），
         //   必须再按跨文件 parent/interface/trait 依赖排序，否则子类先于接口登记
         //   ⇒ 运行期 "Interface ... not found"。
-        const ordered_files = try self.orderFilesByTypeDependencies(compile_order);
+        const ordered_files = try self.orderFilesByTypeDependencies(all_files.items);
         defer self.allocator.free(ordered_files);
 
         try self.mergeModules(ordered_files);
@@ -158,6 +186,61 @@ pub const MultiFileCompiler = struct {
             .files_compiled = files_compiled,
             .error_message = null,
         };
+    }
+
+    /// ★AOT-CODEGEN-026：把「静态属性 = 32 位十六进制键 → .php 路径数组」的候选并入编译图
+    /// （Composer `autoload_static.php::$files` 形态）。
+    /// 迭代到不动点（新编译的候选文件自身也可能声明候选）。
+    /// 候选串保持原始形态（与 PHP 运行期 `__DIR__ . '/..' . ...` 拼接结果逐字一致），
+    /// 去重/存在性判定走 realpath，避免同一文件被两种路径形态重复编译。
+    fn expandStaticIncludeCandidates(self: *Self) !void {
+        var canon_seen = std.StringHashMap(void).init(self.allocator);
+        defer {
+            var kit = canon_seen.keyIterator();
+            while (kit.next()) |k| self.allocator.free(k.*);
+            canon_seen.deinit();
+        }
+        var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        {
+            var it = self.compiled_files.keyIterator();
+            while (it.next()) |k| {
+                const canon = self.canonicalPath(k.*, &path_buf) orelse k.*;
+                try canon_seen.put(try self.allocator.dupe(u8, canon), {});
+            }
+        }
+
+        var next_idx: usize = self.compiled_files.count();
+        while (true) {
+            var pending: std.ArrayListUnmanaged([]const u8) = .empty;
+            defer pending.deinit(self.allocator);
+            var it = self.compiled_files.valueIterator();
+            while (it.next()) |fr| {
+                const module = fr.aot_compiler.ir_module orelse continue;
+                for (module.static_include_candidates.items) |cand| {
+                    if (self.dynamic_include_paths.contains(cand)) continue;
+                    const canon = self.canonicalPath(cand, &path_buf) orelse continue;
+                    if (canon_seen.contains(canon)) continue;
+                    try canon_seen.put(try self.allocator.dupe(u8, canon), {});
+                    try pending.append(self.allocator, cand);
+                }
+            }
+            if (pending.items.len == 0) break;
+
+            var added_any = false;
+            for (pending.items) |raw| {
+                if (self.compiled_files.contains(raw)) continue;
+                if (!try self.dependency_resolver.addExtraFile(raw)) continue;
+                if (!try self.compileFile(raw, next_idx)) continue;
+                next_idx += 1;
+                added_any = true;
+                try self.dynamic_include_paths.put(raw, {});
+                try self.extra_compile_order.append(self.allocator, raw);
+                if (self.options.verbose) {
+                    std.debug.print("  Dynamic include unit: {s}\n", .{raw});
+                }
+            }
+            if (!added_any) break;
+        }
     }
 
     /// 编译单个文件
@@ -503,12 +586,28 @@ pub const MultiFileCompiler = struct {
                         .main_name = renamed,
                         .once_name = once_name,
                         .flag_name = flag_name,
+                        // ★AOT-CODEGEN-026：动态候选单元不参与启动期兜底执行
+                        //（仅按运行期路径分派；否则会先执行一次、动态 require 再执行 ⇒ 重声明）。
+                        .referenced = self.dynamic_include_paths.contains(file_path),
                     });
                 }
 
                 // 检测多文件间函数名冲突：对 __arrow_ 和 __closure_ 前缀的函数
                 // 追加文件索引后缀以确保全局唯一
                 if (seen_func_names.contains(new_func.name)) {
+                    // ★AOT-CODEGEN-026：条件 polyfill 的同名函数（如 bootstrap.php 与
+                    // bootstrap80.php 都声明 grapheme_*；PHP 运行期按 PHP_VERSION_ID 只
+                    // 加载一份）——AOT 全量编译时保留先序声明，跳过后者，避免 Zig
+                    // duplicate struct member。闭包/箭头/默认值工厂仍按下支改名去重。
+                    if (!std.mem.startsWith(u8, new_func.name, "__arrow_") and
+                        !std.mem.startsWith(u8, new_func.name, "__closure_") and
+                        !std.mem.startsWith(u8, new_func.name, "__propdefault_"))
+                    {
+                        if (self.options.verbose) {
+                            std.debug.print("    Skip duplicate function: {s}\n", .{new_func.name});
+                        }
+                        continue;
+                    }
                     if (std.mem.startsWith(u8, new_func.name, "__arrow_") or
                         std.mem.startsWith(u8, new_func.name, "__closure_") or
                         std.mem.startsWith(u8, new_func.name, "__propdefault_"))
@@ -640,9 +739,53 @@ pub const MultiFileCompiler = struct {
             std.debug.print("  Merged string table has {d} entries\n", .{merged.string_table.items.len});
         }
 
+        // ★AOT-CODEGEN-026：无顶层语句的编译文件（只有函数/常量声明）不会生成 __main__，
+        //   include/require 仍需可调用单元——合成返回 int(1) 的桩单元（函数已全局注册）。
+        //   根文件不建单元（其 __main__ 即程序入口）。
+        {
+            var unit_paths = std.StringHashMap(void).init(self.allocator);
+            defer unit_paths.deinit();
+            for (file_units.items) |u| try unit_paths.put(u.path, {});
+            const root_path = if (compile_order.len > 0) compile_order[compile_order.len - 1] else "";
+            var stub_seq: usize = compile_order.len;
+            var cit = self.compiled_files.keyIterator();
+            while (cit.next()) |p| {
+                if (std.mem.eql(u8, p.*, root_path)) continue;
+                if (unit_paths.contains(p.*)) continue;
+                const main_name = try std.fmt.allocPrint(self.allocator, "__aot_file_main_{d}", .{stub_seq});
+                const once_name = try std.fmt.allocPrint(self.allocator, "__aot_file_once_{d}", .{stub_seq});
+                const flag_name = try std.fmt.allocPrint(self.allocator, "__aot_file_included_{d}", .{stub_seq});
+                stub_seq += 1;
+                try self.synthEmptyFileUnit(merged, main_name);
+                try file_units.append(self.allocator, .{
+                    .path = p.*,
+                    .main_name = main_name,
+                    .once_name = once_name,
+                    .flag_name = flag_name,
+                    .referenced = true,
+                });
+            }
+        }
+
         // ★P0 include/require 静态闭环：把各文件里生成的占位调用改写为真实文件单元
         //   （普通/once），补隐式落尾的 int(1) 返回值，并为 once 形态合成包装函数。
         try self.linkIncludeUnits(merged, file_units.items);
+
+        // ★AOT-CODEGEN-026：动态候选单元——不参与启动期兜底执行，并合成 once 包装
+        //   供 `require_once $var` 分派；同时登记给 NativeLinker 生成路径分派器。
+        for (file_units.items) |*unit| {
+            if (!self.dynamic_include_paths.contains(unit.path)) continue;
+            unit.referenced = true;
+            if (!unit.once_used) {
+                unit.once_used = true;
+                try self.synthOnceWrapper(merged, unit.*);
+            }
+            try self.dynamic_units.append(self.allocator, .{
+                .path = unit.path,
+                .main_name = unit.main_name,
+                .once_name = unit.once_name,
+            });
+        }
 
         // ★P0：仅对「没有任何真实 include 调用点」的单元保留启动期兜底执行。
         //   文本扫描可能收录注释/字符串中的伪 include（parser 不产生调用点），
@@ -778,6 +921,21 @@ pub const MultiFileCompiler = struct {
         }
     }
 
+    /// ★AOT-CODEGEN-026：合成空文件单元（仅函数/常量声明的候选文件，include 语义返回 int(1)）。
+    fn synthEmptyFileUnit(self: *Self, merged: *IR.Module, name: []const u8) !void {
+        const func = try self.allocator.create(IR.Function);
+        func.* = IR.Function.init(self.allocator, name);
+        func.name_owned = false; // 名字归 FileUnit 所有
+        func.return_type = .{ .php_value = {} };
+        const entry = try func.createBlock("entry");
+        const one = func.newRegister(.{ .php_value = {} });
+        const inst = try self.allocator.create(IR.Instruction);
+        inst.* = .{ .result = one, .op = .{ .const_int = 1 }, .location = .{} };
+        try entry.instructions.append(self.allocator, inst);
+        entry.terminator = .{ .ret = one };
+        try merged.functions.append(self.allocator, func);
+    }
+
     /// 合成 once 包装：首次调用执行单元并返回其值；再次调用返回 true。
     fn synthOnceWrapper(self: *Self, merged: *IR.Module, unit: FileUnit) !void {
         const func = try self.allocator.create(IR.Function);
@@ -863,6 +1021,8 @@ pub const MultiFileCompiler = struct {
                 .optimize_level = optimize_level,
                 .static_link = self.options.static_link,
                 .preempt = self.options.preempt,
+                // ★AOT-CODEGEN-026：动态 include 分派表
+                .include_units = self.dynamic_units.items,
             },
             self.diagnostics,
         );

@@ -126,6 +126,8 @@ pub const NativeLinkerConfig = struct {
     /// ★M3-2（D6=A）：为 go 程序插入抢占安全点（函数入口/循环头）；`--no-preempt` 关闭。
     /// 非协程模块本就不插桩（模块级门禁），生成码逐字不变。
     preempt: bool = true,
+    /// ★AOT-CODEGEN-026：动态 include 的运行期分派表（编译期静态候选路径 → 文件单元）。
+    include_units: []const IncludeUnit = &.{},
     /// 详细输出
     verbose: bool = false,
     /// Dump generated Zig code
@@ -136,6 +138,15 @@ pub const NativeLinkerConfig = struct {
     emit_llvm_ir_path: ?[]const u8 = null,
     emit_llvm_bc_path: ?[]const u8 = null,
     lowering_policy: LoweringPolicy = LoweringPolicy.@"error",
+};
+
+/// ★AOT-CODEGEN-026：动态 include 分派条目。
+///   path 为 PHP 运行期传入的原始路径串（与 `__DIR__ . '/..' . ...` 拼接结果逐字一致）；
+///   main_name / once_name 是 IR 函数名（生成期再套 `__fn_` 前缀）。
+pub const IncludeUnit = struct {
+    path: []const u8,
+    main_name: []const u8,
+    once_name: []const u8,
 };
 
 pub const LoweringPolicy = enum {
@@ -1964,6 +1975,27 @@ pub const NativeLinker = struct {
             \\
         );
 
+        // ★AOT-CODEGEN-026：运行期动态 include 分派器（编译期静态候选路径 → 文件单元）。
+        //   仅在存在候选单元时发射，单文件/无候选产物的生成码逐字不变。
+        if (self.config.include_units.len > 0) {
+            try writer.writeAll("/// ★AOT-CODEGEN-026：动态 include 分派（路径命中则执行已编译文件单元）。\n");
+            try writer.writeAll("fn __aotDynamicInclude(path: []const u8, is_once: bool) ?anyerror!runtime.Value {\n");
+            for (self.config.include_units) |unit| {
+                try writer.writeAll("    if (std.mem.eql(u8, path, \"");
+                try writeZigStringLiteral(writer, unit.path);
+                try writer.writeAll("\")) return if (is_once) @\"");
+                const once_ident = try self.fnIdentName(unit.once_name);
+                defer self.allocator.free(once_ident);
+                try writer.writeAll(once_ident);
+                try writer.writeAll("\"(runtime.Value.initNull(), &[_]runtime.Value{}, runtime.runtime_allocator) else @\"");
+                const main_ident = try self.fnIdentName(unit.main_name);
+                defer self.allocator.free(main_ident);
+                try writer.writeAll(main_ident);
+                try writer.writeAll("\"(runtime.Value.initNull(), &[_]runtime.Value{}, runtime.runtime_allocator);\n");
+            }
+            try writer.writeAll("    return null;\n}\n\n");
+        }
+
         // 生成字符串表
         if (ir_module.string_table.items.len > 0) {
             try writer.writeAll("// String table\n");
@@ -2609,6 +2641,19 @@ pub const NativeLinker = struct {
             \\    return getGlobalVarGlobal(prefixed);
             \\}
             \\
+            \\/// ★AOT-CODEGEN-026：`$GLOBALS[k]` 的静默读（empty/isset 语境）——
+            \\/// 缺失键返回 null 且零诊断，与 generateQuietBaseExpr 的 no_warn 口径一致。
+            \\pub fn getGlobalVarDynamicGlobalNoWarn(name_val: runtime.Value) anyerror!runtime.Value {
+            \\    const name_str = try name_val.toString(runtime.runtime_allocator);
+            \\    defer name_str.release(runtime.runtime_allocator);
+            \\    if (name_str.data.len > 0 and name_str.data[0] == '$') {
+            \\        return getGlobalVarNoWarn(name_str.data);
+            \\    }
+            \\    const prefixed = try std.fmt.allocPrint(runtime.runtime_allocator, "${s}", .{name_str.data});
+            \\    defer runtime.runtime_allocator.free(prefixed);
+            \\    return getGlobalVarNoWarn(prefixed);
+            \\}
+            \\
             \\pub fn setGlobalVarDynamic(name_val: runtime.Value, value: runtime.Value) !void {
             \\    const name_str = try name_val.toString(runtime.runtime_allocator);
             \\    defer name_str.release(runtime.runtime_allocator);
@@ -2711,6 +2756,15 @@ pub const NativeLinker = struct {
             \\    try runtime.registerPHPPredefinedConstants(allocator);
             \\
         );
+
+        // ★AOT-CODEGEN-026：挂载动态 include 分派器（仅存在候选单元时）。
+        if (self.config.include_units.len > 0) {
+            try writer.writeAll(
+                \\    // ★AOT-CODEGEN-026：动态 require $var 按编译期候选路径分派
+                \\    runtime.q4_dynamic_include_dispatch = __aotDynamicInclude;
+                \\
+            );
+        }
 
         try writer.writeAll(
             \\    var alloc_stats_enabled: bool = false;
@@ -4993,6 +5047,7 @@ pub const NativeLinker = struct {
         .{ "gc_enable", bi(.{ .runtime_name = "php_gc_enable", .needs_allocator = true, .may_raise = false }) },
         .{ "gc_collect_cycles", bi(.{ .runtime_name = "php_gc_collect_cycles", .needs_allocator = true, .may_raise = false }) },
         .{ "ini_get", bi(.{ .runtime_name = "php_ini_get", .needs_allocator = true, .may_raise = false }) },
+        .{ "headers_sent", bi(.{ .runtime_name = "php_headers_sent", .needs_allocator = true, .may_raise = false }) },
         .{ "getrusage", bi(.{ .runtime_name = "php_getrusage", .needs_allocator = true, .may_raise = false }) },
 
         .{ "strlen", bi(.{ .runtime_name = "php_strlen", .needs_allocator = false }) },
@@ -5570,7 +5625,10 @@ pub const NativeLinker = struct {
         .{ "php_object_isset", bi(.{ .runtime_name = "php_object_isset", .needs_allocator = false, .may_raise = true }) },
         .{ "php_object_empty", bi(.{ .runtime_name = "php_object_empty", .needs_allocator = false, .may_raise = true }) },
         .{ "php_array_isset", bi(.{ .runtime_name = "php_array_isset", .needs_allocator = false, .may_raise = true }) },
-        // ★P0 include/require 静态闭环：动态路径运行到此处抛 Error（编译期仅告警）。
+        // ★P0 include/require 静态闭环：动态路径运行期按编译期候选表分派到文件单元；
+        //   未命中时抛 Error（编译期仅告警）。
+        .{ "php_include_dynamic", bi(.{ .runtime_name = "php_include_dynamic", .needs_allocator = true, .may_raise = true }) },
+        .{ "php_include_dynamic_once", bi(.{ .runtime_name = "php_include_dynamic_once", .needs_allocator = true, .may_raise = true }) },
         .{ "php_include_dynamic_unsupported", bi(.{ .runtime_name = "php_include_dynamic_unsupported", .needs_allocator = true, .may_raise = true }) },
         .{ "php_isset_static_property", bi(.{ .runtime_name = "php_isset_static_property", .needs_allocator = false, .may_raise = false }) },
         .{ "php_empty_static_property", bi(.{ .runtime_name = "php_empty_static_property", .needs_allocator = false, .may_raise = false }) },
@@ -11996,7 +12054,29 @@ pub const NativeLinker = struct {
                                                         const saved_break = self.break_generated;
                                                         self.return_generated = false;
                                                         self.break_generated = false;
-                                                        try self.generateLabelDrivenBlockRange(writer, func, blk_i, end_idx, cleanup_regs, processed, loop_label_counter, body_indent);
+                                                        // ★AOT-CODEGEN-026：循环块常乱序排在 merge 之后，
+                                                        //   外层臂范围 end_idx 可能小于循环头下标（dump.php 的
+                                                        //   `else { foreach … }`：end=5、循环头=8）⇒ 旧代码以
+                                                        //   end_idx 为界派发得到空区间，循环整体丢失。循环生成器
+                                                        //   需全函数范围查找 body/cleanup/exit；出口回落块交还本
+                                                        //   handler（defer_loop_fallthrough）在 if/else 闭合后发射。
+                                                        self.last_loop_fallthrough_idx = null;
+                                                        self.last_loop_fallthrough_src_idx = null;
+                                                        const saved_defer_lh = self.defer_loop_fallthrough;
+                                                        self.defer_loop_fallthrough = true;
+                                                        try self.generateLabelDrivenBlockRange(writer, func, blk_i, func.blocks.items.len, cleanup_regs, processed, loop_label_counter, body_indent);
+                                                        self.defer_loop_fallthrough = saved_defer_lh;
+                                                        if (self.last_loop_fallthrough_idx) |lfi_lh| {
+                                                            merge_bi = lfi_lh;
+                                                            _ = processed.remove(lfi_lh);
+                                                            if (self.last_loop_fallthrough_src_idx) |lsrc_lh| {
+                                                                if (lsrc_lh < func.blocks.items.len) {
+                                                                    try self.materializeBrTargetMergePhis(writer, func.blocks.items[lsrc_lh], func.blocks.items[lfi_lh], body_indent);
+                                                                }
+                                                            }
+                                                        }
+                                                        self.last_loop_fallthrough_idx = null;
+                                                        self.last_loop_fallthrough_src_idx = null;
                                                         if (!self.return_generated) self.return_generated = saved_rg;
                                                         if (!self.break_generated) self.break_generated = saved_break;
                                                     } else {
@@ -26749,7 +26829,7 @@ pub const NativeLinker = struct {
                                     try self.writeRegAssignmentFmt(writer, reg.id, "try runtime.{s}(", .{runtime_name});
                                     try self.writeStrGetcsvArgs(writer, op.args);
                                     try writer.writeAll(", runtime.runtime_allocator);\n");
-                                } else if (std.mem.eql(u8, runtime_name, "php_array_merge") or std.mem.eql(u8, runtime_name, "php_array_replace") or std.mem.eql(u8, runtime_name, "php_array_intersect") or std.mem.eql(u8, runtime_name, "php_array_diff") or std.mem.eql(u8, runtime_name, "php_array_diff_key") or std.mem.eql(u8, runtime_name, "php_array_diff_assoc") or std.mem.eql(u8, runtime_name, "php_array_intersect_key") or std.mem.eql(u8, runtime_name, "php_array_multisort") or std.mem.eql(u8, runtime_name, "php_compact") or std.mem.eql(u8, runtime_name, "php_array_map") or std.mem.eql(u8, runtime_name, "php_json_decode") or std.mem.eql(u8, runtime_name, "php_func_get_args") or std.mem.eql(u8, runtime_name, "php_memory_get_usage") or std.mem.eql(u8, runtime_name, "php_memory_get_peak_usage") or std.mem.eql(u8, runtime_name, "php_shell_exec") or std.mem.eql(u8, runtime_name, "php_exec") or std.mem.eql(u8, runtime_name, "php_system") or std.mem.eql(u8, runtime_name, "php_substr_replace") or std.mem.eql(u8, runtime_name, "php_function_exists") or std.mem.eql(u8, runtime_name, "php_gc_enable") or std.mem.eql(u8, runtime_name, "php_gc_collect_cycles") or std.mem.eql(u8, runtime_name, "php_ini_get") or std.mem.eql(u8, runtime_name, "php_getrusage") or std.mem.eql(u8, runtime_name, "php_unset") or std.mem.eql(u8, runtime_name, "php_bcadd") or std.mem.eql(u8, runtime_name, "php_bcsub") or std.mem.eql(u8, runtime_name, "php_bcmul") or std.mem.eql(u8, runtime_name, "php_bcdiv") or std.mem.eql(u8, runtime_name, "php_bcmod") or std.mem.eql(u8, runtime_name, "php_bcpow") or std.mem.eql(u8, runtime_name, "php_bcsqrt") or std.mem.eql(u8, runtime_name, "php_bccomp") or std.mem.eql(u8, runtime_name, "php_call_static_dynamic") or std.mem.eql(u8, runtime_name, "php_get_static_property_dynamic") or std.mem.eql(u8, runtime_name, "php_get_class_constant_dynamic") or std.mem.eql(u8, runtime_name, "php_class_constant_read") or std.mem.eql(u8, runtime_name, "php_fprintf") or std.mem.eql(u8, runtime_name, "php_fscanf") or std.mem.eql(u8, runtime_name, "php_sscanf") or std.mem.eql(u8, runtime_name, "php_array_merge_recursive") or std.mem.eql(u8, runtime_name, "php_array_replace_recursive") or std.mem.eql(u8, runtime_name, "php_json_validate") or std.mem.eql(u8, runtime_name, "php_gc_disable") or std.mem.eql(u8, runtime_name, "php_gc_status")) {
+                                } else if (std.mem.eql(u8, runtime_name, "php_array_merge") or std.mem.eql(u8, runtime_name, "php_array_replace") or std.mem.eql(u8, runtime_name, "php_array_intersect") or std.mem.eql(u8, runtime_name, "php_array_diff") or std.mem.eql(u8, runtime_name, "php_array_diff_key") or std.mem.eql(u8, runtime_name, "php_array_diff_assoc") or std.mem.eql(u8, runtime_name, "php_array_intersect_key") or std.mem.eql(u8, runtime_name, "php_array_multisort") or std.mem.eql(u8, runtime_name, "php_compact") or std.mem.eql(u8, runtime_name, "php_array_map") or std.mem.eql(u8, runtime_name, "php_json_decode") or std.mem.eql(u8, runtime_name, "php_func_get_args") or std.mem.eql(u8, runtime_name, "php_memory_get_usage") or std.mem.eql(u8, runtime_name, "php_memory_get_peak_usage") or std.mem.eql(u8, runtime_name, "php_shell_exec") or std.mem.eql(u8, runtime_name, "php_exec") or std.mem.eql(u8, runtime_name, "php_system") or std.mem.eql(u8, runtime_name, "php_substr_replace") or std.mem.eql(u8, runtime_name, "php_function_exists") or std.mem.eql(u8, runtime_name, "php_gc_enable") or std.mem.eql(u8, runtime_name, "php_gc_collect_cycles") or std.mem.eql(u8, runtime_name, "php_ini_get") or std.mem.eql(u8, runtime_name, "php_headers_sent") or std.mem.eql(u8, runtime_name, "php_getrusage") or std.mem.eql(u8, runtime_name, "php_unset") or std.mem.eql(u8, runtime_name, "php_bcadd") or std.mem.eql(u8, runtime_name, "php_bcsub") or std.mem.eql(u8, runtime_name, "php_bcmul") or std.mem.eql(u8, runtime_name, "php_bcdiv") or std.mem.eql(u8, runtime_name, "php_bcmod") or std.mem.eql(u8, runtime_name, "php_bcpow") or std.mem.eql(u8, runtime_name, "php_bcsqrt") or std.mem.eql(u8, runtime_name, "php_bccomp") or std.mem.eql(u8, runtime_name, "php_call_static_dynamic") or std.mem.eql(u8, runtime_name, "php_get_static_property_dynamic") or std.mem.eql(u8, runtime_name, "php_get_class_constant_dynamic") or std.mem.eql(u8, runtime_name, "php_class_constant_read") or std.mem.eql(u8, runtime_name, "php_fprintf") or std.mem.eql(u8, runtime_name, "php_fscanf") or std.mem.eql(u8, runtime_name, "php_sscanf") or std.mem.eql(u8, runtime_name, "php_array_merge_recursive") or std.mem.eql(u8, runtime_name, "php_array_replace_recursive") or std.mem.eql(u8, runtime_name, "php_json_validate") or std.mem.eql(u8, runtime_name, "php_gc_disable") or std.mem.eql(u8, runtime_name, "php_gc_status")) {
                                     // ★批次十四：名单站接球（array_map 回调 throw 可捕获）——
                                     //   与本批 array_filter 支（:25572）及批次十三三处通用尾站同一 helper；
                                     //   名单内 may_raise=false 成员（memory_*/exec/system/gc 等）保持旧形。
@@ -27898,7 +27978,7 @@ pub const NativeLinker = struct {
                                     try writer.print("    _ = try runtime.{s}(", .{runtime_name});
                                     try self.writeStrGetcsvArgs(writer, op.args);
                                     try writer.writeAll(", runtime.runtime_allocator);\n");
-                                } else if (std.mem.eql(u8, runtime_name, "php_array_merge") or std.mem.eql(u8, runtime_name, "php_array_intersect") or std.mem.eql(u8, runtime_name, "php_array_diff") or std.mem.eql(u8, runtime_name, "php_array_diff_key") or std.mem.eql(u8, runtime_name, "php_array_diff_assoc") or std.mem.eql(u8, runtime_name, "php_array_multisort") or std.mem.eql(u8, runtime_name, "php_array_map") or std.mem.eql(u8, runtime_name, "php_json_decode") or std.mem.eql(u8, runtime_name, "php_memory_get_usage") or std.mem.eql(u8, runtime_name, "php_memory_get_peak_usage") or std.mem.eql(u8, runtime_name, "php_shell_exec") or std.mem.eql(u8, runtime_name, "php_exec") or std.mem.eql(u8, runtime_name, "php_system") or std.mem.eql(u8, runtime_name, "php_substr_replace") or std.mem.eql(u8, runtime_name, "php_function_exists") or std.mem.eql(u8, runtime_name, "php_gc_enable") or std.mem.eql(u8, runtime_name, "php_gc_collect_cycles") or std.mem.eql(u8, runtime_name, "php_ini_get") or std.mem.eql(u8, runtime_name, "php_getrusage") or std.mem.eql(u8, runtime_name, "php_unset") or std.mem.eql(u8, runtime_name, "php_call_static_dynamic") or std.mem.eql(u8, runtime_name, "php_get_static_property_dynamic") or std.mem.eql(u8, runtime_name, "php_get_class_constant_dynamic") or std.mem.eql(u8, runtime_name, "php_class_constant_read") or std.mem.eql(u8, runtime_name, "php_fprintf") or std.mem.eql(u8, runtime_name, "php_array_merge_recursive") or std.mem.eql(u8, runtime_name, "php_array_replace_recursive") or std.mem.eql(u8, runtime_name, "php_json_validate") or std.mem.eql(u8, runtime_name, "php_gc_disable") or std.mem.eql(u8, runtime_name, "php_gc_status")) {
+                                } else if (std.mem.eql(u8, runtime_name, "php_array_merge") or std.mem.eql(u8, runtime_name, "php_array_intersect") or std.mem.eql(u8, runtime_name, "php_array_diff") or std.mem.eql(u8, runtime_name, "php_array_diff_key") or std.mem.eql(u8, runtime_name, "php_array_diff_assoc") or std.mem.eql(u8, runtime_name, "php_array_multisort") or std.mem.eql(u8, runtime_name, "php_array_map") or std.mem.eql(u8, runtime_name, "php_json_decode") or std.mem.eql(u8, runtime_name, "php_memory_get_usage") or std.mem.eql(u8, runtime_name, "php_memory_get_peak_usage") or std.mem.eql(u8, runtime_name, "php_shell_exec") or std.mem.eql(u8, runtime_name, "php_exec") or std.mem.eql(u8, runtime_name, "php_system") or std.mem.eql(u8, runtime_name, "php_substr_replace") or std.mem.eql(u8, runtime_name, "php_function_exists") or std.mem.eql(u8, runtime_name, "php_gc_enable") or std.mem.eql(u8, runtime_name, "php_gc_collect_cycles") or std.mem.eql(u8, runtime_name, "php_ini_get") or std.mem.eql(u8, runtime_name, "php_headers_sent") or std.mem.eql(u8, runtime_name, "php_getrusage") or std.mem.eql(u8, runtime_name, "php_unset") or std.mem.eql(u8, runtime_name, "php_call_static_dynamic") or std.mem.eql(u8, runtime_name, "php_get_static_property_dynamic") or std.mem.eql(u8, runtime_name, "php_get_class_constant_dynamic") or std.mem.eql(u8, runtime_name, "php_class_constant_read") or std.mem.eql(u8, runtime_name, "php_fprintf") or std.mem.eql(u8, runtime_name, "php_array_merge_recursive") or std.mem.eql(u8, runtime_name, "php_array_replace_recursive") or std.mem.eql(u8, runtime_name, "php_json_validate") or std.mem.eql(u8, runtime_name, "php_gc_disable") or std.mem.eql(u8, runtime_name, "php_gc_status")) {
                                     // ★批次十四：语句形名单站接球（array_map 语句形回调 throw 可捕获），口径同 valued 支
                                     const vn_info = builtinInfo(op.func_name);
                                     const vn_may_raise = if (vn_info) |info| info.may_raise else true;
@@ -29310,7 +29390,11 @@ pub const NativeLinker = struct {
                     try writer.writeAll(".release(runtime.runtime_allocator);\n");
                     try self.writeRegAssignmentPrefix(writer, reg.id);
                     if (op.via_globals) {
-                        try writer.print("try getGlobalVarDynamicGlobal(reg_{d});\n", .{op.name_reg.id});
+                        if (op.no_warn) {
+                            try writer.print("try getGlobalVarDynamicGlobalNoWarn(reg_{d});\n", .{op.name_reg.id});
+                        } else {
+                            try writer.print("try getGlobalVarDynamicGlobal(reg_{d});\n", .{op.name_reg.id});
+                        }
                     } else {
                         try writer.print("try getGlobalVarDynamic(reg_{d});\n", .{op.name_reg.id});
                     }

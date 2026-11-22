@@ -2028,6 +2028,57 @@ pub const IRGenerator = struct {
         return inst;
     }
 
+    /// ★AOT-CODEGEN-026：收集「静态属性 = 32 位十六进制键 → .php 路径」数组的候选
+    /// （Composer `autoload_static.php::$files` 的 fileIdentifier 形态）。
+    /// 仅收录所有元素都满足该形状的非空数组，避免把 `$classMap` 等普通路径数组误并入编译图。
+    /// 候选由多文件编译器并入编译图，运行期 `require $var` 按路径分派到已编译单元。
+    fn collectStaticIncludeCandidates(self: *Self, expr_idx: Node.Index) !void {
+        const module = self.module orelse return;
+        const node = self.getNode(expr_idx) orelse return;
+        if (node.tag != .array_init) return;
+        const elems = node.data.array_init.elements;
+        if (elems.len == 0) return;
+
+        const module_dir = std.fs.path.dirname(module.source_file) orelse ".";
+        var paths: std.ArrayListUnmanaged([]const u8) = .empty;
+        defer paths.deinit(self.allocator);
+
+        for (elems) |elem_idx| {
+            const elem = self.getNode(elem_idx) orelse return;
+            if (elem.tag != .array_pair) return;
+            // 键必须是 32 位十六进制串（Composer `$files` 的 fileIdentifier 形态）。
+            // 同类"路径数组"如 `$classMap`（类名 → 文件）键为类名，不会误命中。
+            const key_node = self.getNode(elem.data.array_pair.key) orelse return;
+            if (key_node.tag != .literal_string) return;
+            const key = self.getString(key_node.data.literal_string.value);
+            if (key.len != 32) return;
+            for (key) |ch| {
+                if (!std.ascii.isHex(ch)) return;
+            }
+            const folded = (try self.foldStaticIncludePath(elem.data.array_pair.value)) orelse return;
+            if (!std.mem.endsWith(u8, folded, ".php")) return;
+            const abs = if (std.fs.path.isAbsolute(folded))
+                try self.allocator.dupe(u8, folded)
+            else
+                try std.fs.path.join(self.allocator, &.{ module_dir, folded });
+            try paths.append(self.allocator, abs);
+        }
+        for (paths.items) |p| {
+            var exists = false;
+            for (module.static_include_candidates.items) |c| {
+                if (std.mem.eql(u8, c, p)) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (exists) {
+                self.allocator.free(p);
+            } else {
+                try module.static_include_candidates.append(self.allocator, p);
+            }
+        }
+    }
+
     /// ★F-73b（R-245）：为不可编译期折叠的属性默认值合成零参求值函数，类注册期调用。
     /// 默认值只允许常量表达式，因此不注入 `$this`/捕获；但匿名类可能在被调函数内声明，
     /// 必须清空 try/finally 上下文，避免常量读取的致命错误被外层 catch 误接。
@@ -2364,6 +2415,8 @@ pub const IRGenerator = struct {
                             var prop_default_func: ?[]const u8 = null;
                             if (prop_data.default_value) |dv| {
                                 if (default_inst == null) prop_default_func = try self.generatePropertyDefaultFunc(dv, class_name);
+                                // ★AOT-CODEGEN-026：静态路径数组（Composer `$files`）候选收集
+                                if (prop_data.modifiers.is_static) try self.collectStaticIncludeCandidates(dv);
                             }
                             if (prop_data.type) |type_idx| {
                                 const tsi = self.resolveTypeNodeToString(type_idx);
@@ -2409,6 +2462,8 @@ pub const IRGenerator = struct {
                     var prop_default_func: ?[]const u8 = null;
                     if (prop_data.default_value) |dv| {
                         if (default_inst == null) prop_default_func = try self.generatePropertyDefaultFunc(dv, class_name);
+                        // ★AOT-CODEGEN-026：静态路径数组（Composer `$files`）候选收集
+                        if (prop_data.modifiers.is_static) try self.collectStaticIncludeCandidates(dv);
                     }
                     if (prop_data.type) |type_idx| {
                         const tsi = self.resolveTypeNodeToString(type_idx);
@@ -7088,14 +7143,14 @@ pub const IRGenerator = struct {
             // 运行到该 include 时由运行时助手抛 Error。
             self.diagnostics.reportWarning(
                 self.current_location,
-                "AOT: dynamic include/require path cannot be resolved at compile time; executing it will throw Error at runtime",
+                "AOT: dynamic include/require path cannot be resolved at compile time; only statically collected file units can be dispatched at runtime, otherwise Error is thrown",
                 .{},
             );
             const path_reg = try self.generateExpression(data.path);
             const call_args = try self.allocator.alloc(Register, 1);
             call_args[0] = path_reg;
             return self.emitWithResult(.{ .call = .{
-                .func_name = "php_include_dynamic_unsupported",
+                .func_name = if (data.is_once) "php_include_dynamic_once" else "php_include_dynamic",
                 .args = call_args,
                 .return_type = .php_value,
             } }, .php_value);
@@ -8296,6 +8351,26 @@ pub const IRGenerator = struct {
                     return self.emitWithResult(.{ .const_null = {} }, .php_value);
                 }
                 return self.emitWithResult(.{ .global_get = .{ .name = var_name, .no_warn = true } }, .php_value);
+            }
+        }
+        // ★AOT-CODEGEN-026：`empty($GLOBALS[k][k2])` / `isset($GLOBALS[k][k2])` 的
+        //   内层基值——走静默动态全局读，缺失键不告警（PHP 在 empty/isset 语境静默）。
+        if (node.tag == .array_access) {
+            const access = node.data.array_access;
+            if (access.index) |idx| {
+                if (self.getNode(access.target)) |base| {
+                    if (base.tag == .variable) {
+                        const base_name = self.getString(base.data.variable.name);
+                        if (std.mem.eql(u8, base_name, "$GLOBALS")) {
+                            const key_reg = try self.generateExpression(idx);
+                            return self.emitWithResult(.{ .global_get_dynamic = .{
+                                .name_reg = key_reg,
+                                .via_globals = true,
+                                .no_warn = true,
+                            } }, .php_value);
+                        }
+                    }
+                }
             }
         }
         return self.generateExpression(node_idx);

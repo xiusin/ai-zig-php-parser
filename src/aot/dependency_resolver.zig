@@ -607,6 +607,15 @@ pub const DependencyResolver = struct {
         );
     }
 
+    /// ★AOT-CODEGEN-026：把动态 include 候选文件（绝对路径）并入依赖图。
+    /// 已收录返回其 processed 状态；文件不存在返回 false（静默跳过候选）。
+    pub fn addExtraFile(self: *Self, file_path: []const u8) !bool {
+        if (self.files.get(file_path)) |node| return node.processed;
+        if (!self.fileExists(file_path)) return false;
+        try self.processFile(file_path);
+        return true;
+    }
+
     /// Get the compilation order (topological sort)
     pub fn getCompilationOrder(self: *Self) ![]const []const u8 {
         var order = std.ArrayListUnmanaged([]const u8).empty;
