@@ -342,6 +342,12 @@ pub const NativeLinker = struct {
     source_files_ready: bool = false,
     last_src_file: []const u8 = "",
     last_src_line: u32 = 0,
+    /// ★P2 生成码瘦身：常量池（基本块内）——相同 int/bool 常量只 init 一次，
+    ///   后续结果寄存器直接 `reg_N = reg_M;` 复用。IR 不变（不影响优化器/控制流）；
+    ///   仅在基本块内生效以保证 SSA 支配关系（块入口复位）。
+    const_int_regs: std.AutoHashMapUnmanaged(i64, u32) = .{},
+    const_bool_regs: std.AutoHashMapUnmanaged(bool, u32) = .{},
+    const_pool_enabled: bool = false,
     /// "Class::method" -> 是否 static。发射侧在 `@"Class::method"` 直调分支绕过运行期查名
     /// （`php_call_static_with_ctx` 的静态性判定够不着），故在此登记静态性，让**编译期直调**与
     /// **运行期查名**两条路共用同一份事实；消息文本仍由运行期 `throwThrowable` 单点构造。
@@ -351,6 +357,9 @@ pub const NativeLinker = struct {
     current_reg_may_heap: ?[]bool,
     current_function_has_this: bool = false,
     current_exception_handler: ?u32 = null,
+    /// ★P2 try/catch 状态机样板压缩：当前块异常路由要跳转的**共享清理 case** 编号。
+    ///   为 null 时保持旧形（在站点内联清理）；状态机生成期按 handler 预分配。
+    current_shared_cleanup_id: ?u32 = null,
     /// F-115：本函数是否发射过 `@` 抑制作用域（`php_error_suppress_push`）。
     /// 只有在含抑制作用域的函数里，异常清理路径才需要清零抑制计数 ⇒ 无 `@` 的函数**生成码一字不变**（影子中性）。
     current_func_has_suppression: bool = false,
@@ -1820,6 +1829,8 @@ pub const NativeLinker = struct {
         self.func_return_types.deinit();
         self.source_file_ids.deinit();
         self.source_file_list.deinit(self.allocator);
+        self.const_int_regs.deinit(self.allocator);
+        self.const_bool_regs.deinit(self.allocator);
         self.method_is_static_map.deinit();
         if (self.hoisted_instructions) |*map| {
             map.deinit();
@@ -7526,9 +7537,13 @@ pub const NativeLinker = struct {
             const prev_handler = self.current_exception_handler;
             self.current_exception_handler = null;
 
+            // ★P2 生成码瘦身：单基本块 = 单个支配域 ⇒ 常量池函数内即块内安全
+            const prev_cpe_single = self.const_pool_enabled;
+            self.const_pool_enabled = true;
             for (block.instructions.items, 0..) |inst, q4_iidx_7293| {
                 try self.generateInstructionTracked(code, inst, block, q4_iidx_7293);
             }
+            self.const_pool_enabled = prev_cpe_single;
 
             // 恢复异常处理器
             self.current_exception_handler = prev_handler;
@@ -8204,6 +8219,10 @@ pub const NativeLinker = struct {
         const prev_alloca_regs = self.current_alloca_regs;
         self.current_alloca_regs = alloca_regs;
         defer self.current_alloca_regs = prev_alloca_regs;
+        // ★P2 生成码瘦身：AST-direct 行走按基本块复位常量池 ⇒ 块内常量复用
+        const prev_const_pool_enabled = self.const_pool_enabled;
+        self.const_pool_enabled = true;
+        defer self.const_pool_enabled = prev_const_pool_enabled;
 
         // ★P0：AST-direct 仅用于无异常处理器的函数（调用点 :21192 已门控），
         //   此处必须清空可能从上一函数泄漏的 state-machine handler；
@@ -8212,6 +8231,10 @@ pub const NativeLinker = struct {
         const prev_exception_handler = self.current_exception_handler;
         self.current_exception_handler = null;
         defer self.current_exception_handler = prev_exception_handler;
+        // ★P2：AST-direct 无状态机 ⇒ 关闭共享清理跳转（保持站内清理旧形）
+        const prev_shared_cleanup = self.current_shared_cleanup_id;
+        self.current_shared_cleanup_id = null;
+        defer self.current_shared_cleanup_id = prev_shared_cleanup;
 
         // 注意：不保存/恢复 return_generated，让调用者根据返回值判断是否需要 fallback return
 
@@ -21483,10 +21506,29 @@ pub const NativeLinker = struct {
             }
         }
 
+        // ★P2 try/catch 状态机样板压缩：按 handler 预分配共享清理 case 编号。
+        //   原状每个抛点内联整段清理（实测 Application 切片 864 处 × 平均 44 行 ≈ 1.79MB）；
+        //   现改为「抛点两行跳转 + 每个 handler 一段清理」（清理集合只依赖函数级
+        //   cleanup/alloca/ref/this 上下文与 handler 的 catch 引用集，同一 handler 内一致）。
+        var shared_cleanup_ids = std.AutoHashMap(u32, u32).init(self.allocator);
+        defer shared_cleanup_ids.deinit();
+        const cleanup_base: u32 = @intCast(func.blocks.items.len);
+        for (func.blocks.items) |blk| {
+            if (blk.exception_handler) |handler| {
+                if (!shared_cleanup_ids.contains(handler.index)) {
+                    try shared_cleanup_ids.put(handler.index, cleanup_base + @as(u32, @intCast(shared_cleanup_ids.count())));
+                }
+            }
+        }
+        const uncaught_cleanup_id: u32 = cleanup_base + @as(u32, @intCast(shared_cleanup_ids.count()));
+        const prev_shared_cleanup_id = self.current_shared_cleanup_id;
+        defer self.current_shared_cleanup_id = prev_shared_cleanup_id;
+
         for (func.blocks.items, 0..) |block, block_idx| {
             // 设置当前异常处理器
             if (block.exception_handler) |handler| {
                 self.current_exception_handler = handler.index;
+                self.current_shared_cleanup_id = shared_cleanup_ids.get(handler.index);
                 // 设置 catch 块引用的寄存器集合
                 if (catch_used_regs_map.get(handler.index)) |catch_regs| {
                     self.current_catch_used_regs = catch_regs;
@@ -21495,6 +21537,7 @@ pub const NativeLinker = struct {
                 }
             } else {
                 self.current_exception_handler = null;
+                self.current_shared_cleanup_id = uncaught_cleanup_id;
                 self.current_catch_used_regs = null;
             }
 
@@ -21572,6 +21615,26 @@ pub const NativeLinker = struct {
 
             try code.appendSlice(self.allocator, "            },\n");
         }
+
+        // ★P2：共享异常清理 case（每个 handler 一段 + 未捕获一段）。
+        //   抛点只发 `current_block = <清理 case>; continue;`，由这里统一清理后再跳 handler。
+        var scit = shared_cleanup_ids.iterator();
+        while (scit.next()) |entry| {
+            const hidx = entry.key_ptr.*;
+            const cid = entry.value_ptr.*;
+            try writer.print("            {d} => {{ // __aot_cleanup_handler_{d}\n", .{ cid, hidx });
+            const prev_catch_for_cleanup = self.current_catch_used_regs;
+            self.current_catch_used_regs = catch_used_regs_map.get(hidx);
+            try self.generateCleanupCode(writer);
+            self.current_catch_used_regs = prev_catch_for_cleanup;
+            try writer.print("                current_block = {d};\n                continue;\n            }},\n", .{hidx});
+        }
+        try writer.print("            {d} => {{ // __aot_cleanup_uncaught\n", .{uncaught_cleanup_id});
+        const prev_catch_uncaught = self.current_catch_used_regs;
+        self.current_catch_used_regs = null;
+        try self.generateCleanupCode(writer);
+        self.current_catch_used_regs = prev_catch_uncaught;
+        try code.appendSlice(self.allocator, "                return error.RuntimeError;\n            },\n");
 
         try code.appendSlice(self.allocator, "            else => unreachable,\n");
         try code.appendSlice(self.allocator, "        }\n");
@@ -23714,20 +23777,34 @@ pub const NativeLinker = struct {
         }
     }
 
+    /// ★P2 try/catch 状态机样板压缩：异常路由统一发射。
+    ///   - 状态机模式下当前块有共享清理 case ⇒ 只发两行跳转（清理逻辑在 case 内执行一次）；
+    ///   - 其余模式（AST-direct/单块）⇒ 保持旧形：站内清理 + 跳 handler/上抛。
+    ///   `do_cleanup=false` 供"无需清理"的历史站点保持逐字节等价。
+    fn emitExceptionRoute(self: *Self, writer: anytype, indent: []const u8, do_cleanup: bool, except_reg: ?u32) !void {
+        try writer.print("{s}if (runtime.hasException()) {{\n", .{indent});
+        try writer.print("{s}    @branchHint(.unlikely);\n", .{indent});
+        if (self.current_shared_cleanup_id) |cleanup_id| {
+            try writer.print("{s}    current_block = {d};\n", .{ indent, cleanup_id });
+            try writer.print("{s}    continue;\n", .{indent});
+            try writer.print("{s}}}\n", .{indent});
+            return;
+        }
+        if (do_cleanup) try self.generateCleanupCodeExcept(writer, except_reg);
+        if (self.current_exception_handler) |handler_idx| {
+            try writer.print("{s}    current_block = {d};\n", .{ indent, handler_idx });
+            try writer.print("{s}    continue;\n", .{indent});
+        } else {
+            try writer.print("{s}    return error.RuntimeError;\n", .{indent});
+        }
+        try writer.print("{s}}}\n", .{indent});
+    }
+
     /// 生成函数调用后的异常检查代码
     /// 在状态机模式下：如果当前块有异常处理器，跳转到catch块；否则返回error.RuntimeError
     /// 这个检查是必要的，因为被调用函数可能通过 setException() 设置了PHP异常但正常返回（不抛出Zig错误）
     fn generatePostCallExceptionCheck(self: *Self, writer: anytype) !void {
-        try writer.writeAll("        if (runtime.hasException()) {\n");
-        try writer.writeAll("            @branchHint(.unlikely);\n");
-        try self.generateCleanupCode(writer);
-        if (self.current_exception_handler) |handler_idx| {
-            try writer.print("            current_block = {d};\n", .{handler_idx});
-            try writer.writeAll("            continue;\n");
-        } else {
-            try writer.writeAll("            return error.RuntimeError;\n");
-        }
-        try writer.writeAll("        }\n");
+        try self.emitExceptionRoute(writer, "        ", true, null);
     }
 
     /// ★F-58（R-167）：**块级（4 空格缩进）抛出站点**后的异常路由，供位运算/移位/取反六枚站点复用。
@@ -23735,16 +23812,7 @@ pub const NativeLinker = struct {
     /// 免得把无关的发射器重排混进本轮）；缺了这段的后果见 F-57：异常要延到下一条被检查的指令才路由，
     /// 实测症状是「错误之后的语句先被执行、RET 与 CAUGHT 都打」。
     fn emitThrowSiteRouting(self: *Self, writer: anytype) !void {
-        try writer.writeAll("    if (runtime.hasException()) {\n");
-        try writer.writeAll("        @branchHint(.unlikely);\n");
-        try self.generateCleanupCode(writer);
-        if (self.current_exception_handler) |handler_idx| {
-            try writer.print("        current_block = {d};\n", .{handler_idx});
-            try writer.writeAll("        continue;\n");
-        } else {
-            try writer.writeAll("        return error.RuntimeError;\n");
-        }
-        try writer.writeAll("    }\n");
+        try self.emitExceptionRoute(writer, "    ", true, null);
     }
 
     /// ★批次十三：try 区内**内建调用**的 Zig-error 接球后缀（与 emitThrowSiteRouting 互补）。
@@ -23756,14 +23824,9 @@ pub const NativeLinker = struct {
     /// 仅 current_exception_handler 非空时由调用点拼用；空调用点保持 `try`（未捕获通道不变）。
     /// 成功路径与旧形逐字节同构（后缀只在 error 时介入）⇒ 既有探针零转移。
     fn emitBuiltinCallCatchSuffix(self: *Self, writer: anytype) !void {
-        const handler_idx = self.current_exception_handler.?;
+        _ = self.current_exception_handler.?;
         try writer.writeAll(") catch |__builtin_call_err| {\n");
-        try writer.writeAll("    if (runtime.hasException()) {\n");
-        try writer.writeAll("        @branchHint(.unlikely);\n");
-        try self.generateCleanupCode(writer);
-        try writer.print("        current_block = {d};\n", .{handler_idx});
-        try writer.writeAll("        continue;\n");
-        try writer.writeAll("    }\n");
+        try self.emitExceptionRoute(writer, "    ", true, null);
         try writer.writeAll("    return __builtin_call_err;\n");
         try writer.writeAll("};\n");
     }
@@ -23870,9 +23933,12 @@ pub const NativeLinker = struct {
     }
 
     /// ★P2 生成码瘦身：位置去重状态复位（函数入口/基本块入口调用）。
+    /// 同时复位常量池——常量寄存器复用必须限制在同一基本块内（支配关系安全）。
     fn resetSourceLocDedup(self: *Self) void {
         self.last_src_file = "";
         self.last_src_line = 0;
+        self.const_int_regs.clearRetainingCapacity();
+        self.const_bool_regs.clearRetainingCapacity();
     }
 
     /// ★P2 生成码瘦身：发射 setSourceLocation。
@@ -23925,17 +23991,26 @@ pub const NativeLinker = struct {
                     else
                         false;
 
-                    // 所有寄存器都是 Value 类型，总是生成 Value.initInt
-                    if (self.regMayHeap(reg.id)) {
-                        if (is_alloca) {
-                            try writer.print("    reg_{d}.*.release(runtime.runtime_allocator);\n", .{reg.id});
+                    // ★P2 生成码瘦身：块内常量池——已 init 过的同值复用（立即量无引用计数）
+                    var reused_id: ?u32 = null;
+                    if (self.const_pool_enabled and !is_alloca) {
+                        if (self.const_int_regs.get(val)) |prev_id| {
+                            if (prev_id != reg.id) reused_id = prev_id;
                         } else {
-                            try writer.print("    reg_{d}.release(runtime.runtime_allocator);\n", .{reg.id});
+                            try self.const_int_regs.put(self.allocator, val, reg.id);
                         }
                     }
-                    if (is_alloca) {
+                    if (reused_id) |prev_id| {
+                        try self.writeRegAssignmentFmt(writer, reg.id, "reg_{d};\n", .{prev_id});
+                    } else if (is_alloca) {
+                        if (self.regMayHeap(reg.id)) {
+                            try writer.print("    reg_{d}.*.release(runtime.runtime_allocator);\n", .{reg.id});
+                        }
                         try writer.print("    reg_{d}.* = runtime.Value.initInt({d});\n", .{ reg.id, val });
                     } else {
+                        if (self.regMayHeap(reg.id)) {
+                            try writer.print("    reg_{d}.release(runtime.runtime_allocator);\n", .{reg.id});
+                        }
                         try self.writeRegAssignmentFmt(writer, reg.id, "runtime.Value.initInt({d});\n", .{val});
                     }
                 }
@@ -23953,11 +24028,23 @@ pub const NativeLinker = struct {
             },
             .const_bool => |val| {
                 if (inst.result) |reg| {
-                    // 所有寄存器都是 Value 类型
-                    if (self.regMayHeap(reg.id)) {
-                        try writer.print("    reg_{d}.release(runtime.runtime_allocator);\n", .{reg.id});
+                    // ★P2 生成码瘦身：块内常量池——已 init 过的同值复用（立即量无引用计数）
+                    var reused_id: ?u32 = null;
+                    if (self.const_pool_enabled) {
+                        if (self.const_bool_regs.get(val)) |prev_id| {
+                            if (prev_id != reg.id) reused_id = prev_id;
+                        } else {
+                            try self.const_bool_regs.put(self.allocator, val, reg.id);
+                        }
                     }
-                    try self.writeRegAssignmentFmt(writer, reg.id, "runtime.Value.initBool({});\n", .{val});
+                    if (reused_id) |prev_id| {
+                        try self.writeRegAssignmentFmt(writer, reg.id, "reg_{d};\n", .{prev_id});
+                    } else {
+                        if (self.regMayHeap(reg.id)) {
+                            try writer.print("    reg_{d}.release(runtime.runtime_allocator);\n", .{reg.id});
+                        }
+                        try self.writeRegAssignmentFmt(writer, reg.id, "runtime.Value.initBool({});\n", .{val});
+                    }
                 }
             },
             .const_string => |string_id| {
@@ -24741,16 +24828,7 @@ pub const NativeLinker = struct {
                 }
                 // ★F-46/F-57（R-165）：算术 binop 现在会抛可捕获的 TypeError ⇒ 必须与 .div/.mod 同形补一枚路由检查，
                 //   否则异常要延到下一条被检查的指令才路由（实测症状：错误之后的语句先被执行、RET 与 CAUGHT 都打）。
-                try writer.writeAll("    if (runtime.hasException()) {\n");
-                try writer.writeAll("        @branchHint(.unlikely);\n");
-                try self.generateCleanupCode(writer);
-                if (self.current_exception_handler) |handler_idx| {
-                    try writer.print("        current_block = {d};\n", .{handler_idx});
-                    try writer.writeAll("        continue;\n");
-                } else {
-                    try writer.writeAll("        return error.RuntimeError;\n");
-                }
-                try writer.writeAll("    }\n");
+                try self.emitExceptionRoute(writer, "    ", true, null);
             },
             .sub => |op| {
                 if (inst.result) |reg| {
@@ -24848,16 +24926,7 @@ pub const NativeLinker = struct {
                 }
                 // ★F-46/F-57（R-165）：算术 binop 现在会抛可捕获的 TypeError ⇒ 必须与 .div/.mod 同形补一枚路由检查，
                 //   否则异常要延到下一条被检查的指令才路由（实测症状：错误之后的语句先被执行、RET 与 CAUGHT 都打）。
-                try writer.writeAll("    if (runtime.hasException()) {\n");
-                try writer.writeAll("        @branchHint(.unlikely);\n");
-                try self.generateCleanupCode(writer);
-                if (self.current_exception_handler) |handler_idx| {
-                    try writer.print("        current_block = {d};\n", .{handler_idx});
-                    try writer.writeAll("        continue;\n");
-                } else {
-                    try writer.writeAll("        return error.RuntimeError;\n");
-                }
-                try writer.writeAll("    }\n");
+                try self.emitExceptionRoute(writer, "    ", true, null);
             },
             .mul => |op| {
                 // std.debug.print("generateInstructionSimple: mul reg_{d} = reg_{d} * reg_{d}\n", .{ if (inst.result) |r| r.id else 999, op.lhs.id, op.rhs.id });
@@ -24956,16 +25025,7 @@ pub const NativeLinker = struct {
                 }
                 // ★F-46/F-57（R-165）：算术 binop 现在会抛可捕获的 TypeError ⇒ 必须与 .div/.mod 同形补一枚路由检查，
                 //   否则异常要延到下一条被检查的指令才路由（实测症状：错误之后的语句先被执行、RET 与 CAUGHT 都打）。
-                try writer.writeAll("    if (runtime.hasException()) {\n");
-                try writer.writeAll("        @branchHint(.unlikely);\n");
-                try self.generateCleanupCode(writer);
-                if (self.current_exception_handler) |handler_idx| {
-                    try writer.print("        current_block = {d};\n", .{handler_idx});
-                    try writer.writeAll("        continue;\n");
-                } else {
-                    try writer.writeAll("        return error.RuntimeError;\n");
-                }
-                try writer.writeAll("    }\n");
+                try self.emitExceptionRoute(writer, "    ", true, null);
             },
             .div => |op| {
                 if (inst.result) |reg| {
@@ -25048,16 +25108,7 @@ pub const NativeLinker = struct {
                         }
                     }
                 }
-                try writer.writeAll("    if (runtime.hasException()) {\n");
-                try writer.writeAll("        @branchHint(.unlikely);\n");
-                try self.generateCleanupCode(writer);
-                if (self.current_exception_handler) |handler_idx| {
-                    try writer.print("        current_block = {d};\n", .{handler_idx});
-                    try writer.writeAll("        continue;\n");
-                } else {
-                    try writer.writeAll("        return error.RuntimeError;\n");
-                }
-                try writer.writeAll("    }\n");
+                try self.emitExceptionRoute(writer, "    ", true, null);
             },
             .mod => |op| {
                 // 设置源码位置，供 Deprecated 警告使用
@@ -25142,16 +25193,7 @@ pub const NativeLinker = struct {
                         }
                     }
                 }
-                try writer.writeAll("    if (runtime.hasException()) {\n");
-                try writer.writeAll("        @branchHint(.unlikely);\n");
-                try self.generateCleanupCode(writer);
-                if (self.current_exception_handler) |handler_idx| {
-                    try writer.print("        current_block = {d};\n", .{handler_idx});
-                    try writer.writeAll("        continue;\n");
-                } else {
-                    try writer.writeAll("        return error.RuntimeError;\n");
-                }
-                try writer.writeAll("    }\n");
+                try self.emitExceptionRoute(writer, "    ", true, null);
             },
             .pow => |op| {
                 if (inst.result) |reg| {
@@ -25216,16 +25258,7 @@ pub const NativeLinker = struct {
                 }
                 // ★F-46/F-57（R-165）：算术 binop 现在会抛可捕获的 TypeError ⇒ 必须与 .div/.mod 同形补一枚路由检查，
                 //   否则异常要延到下一条被检查的指令才路由（实测症状：错误之后的语句先被执行、RET 与 CAUGHT 都打）。
-                try writer.writeAll("    if (runtime.hasException()) {\n");
-                try writer.writeAll("        @branchHint(.unlikely);\n");
-                try self.generateCleanupCode(writer);
-                if (self.current_exception_handler) |handler_idx| {
-                    try writer.print("        current_block = {d};\n", .{handler_idx});
-                    try writer.writeAll("        continue;\n");
-                } else {
-                    try writer.writeAll("        return error.RuntimeError;\n");
-                }
-                try writer.writeAll("    }\n");
+                try self.emitExceptionRoute(writer, "    ", true, null);
             },
             .shl => |op| {
                 // ★F-58（R-167）：旧形是 `@truncate(@as(i128, reg_x.toInt()) << @as(u7, @intCast(@min(63, @max(0, reg_y.toInt())))))`
@@ -25312,15 +25345,7 @@ pub const NativeLinker = struct {
                 } else {
                     try writer.print("    _ = try runtime.php_generator_yield(__gen_ctx, {s}, {s});\n", .{ key_str, value_str });
                 }
-                try writer.writeAll("    if (runtime.hasException()) {\n");
-                try writer.writeAll("        @branchHint(.unlikely);\n");
-                if (self.current_exception_handler) |handler_idx| {
-                    try writer.print("        current_block = {d};\n", .{handler_idx});
-                    try writer.writeAll("        continue;\n");
-                } else {
-                    try writer.writeAll("        return error.RuntimeError;\n");
-                }
-                try writer.writeAll("    }\n");
+                try self.emitExceptionRoute(writer, "    ", false, null);
             },
             .yield_from => |op| {
                 // yield from $iterable
@@ -25329,15 +25354,7 @@ pub const NativeLinker = struct {
                 } else {
                     try writer.print("    _ = try runtime.php_generator_yield_from(__gen_ctx, reg_{d});\n", .{op.operand.id});
                 }
-                try writer.writeAll("    if (runtime.hasException()) {\n");
-                try writer.writeAll("        @branchHint(.unlikely);\n");
-                if (self.current_exception_handler) |handler_idx| {
-                    try writer.print("        current_block = {d};\n", .{handler_idx});
-                    try writer.writeAll("        continue;\n");
-                } else {
-                    try writer.writeAll("        return error.RuntimeError;\n");
-                }
-                try writer.writeAll("    }\n");
+                try self.emitExceptionRoute(writer, "    ", false, null);
             },
             .param => |op| {
                 if (inst.result) |reg| {
@@ -26187,16 +26204,7 @@ pub const NativeLinker = struct {
                 }
                 // ★F-46/F-57（R-165）：算术 binop 现在会抛可捕获的 TypeError ⇒ 必须与 .div/.mod 同形补一枚路由检查，
                 //   否则异常要延到下一条被检查的指令才路由（实测症状：错误之后的语句先被执行、RET 与 CAUGHT 都打）。
-                try writer.writeAll("    if (runtime.hasException()) {\n");
-                try writer.writeAll("        @branchHint(.unlikely);\n");
-                try self.generateCleanupCode(writer);
-                if (self.current_exception_handler) |handler_idx| {
-                    try writer.print("        current_block = {d};\n", .{handler_idx});
-                    try writer.writeAll("        continue;\n");
-                } else {
-                    try writer.writeAll("        return error.RuntimeError;\n");
-                }
-                try writer.writeAll("    }\n");
+                try self.emitExceptionRoute(writer, "    ", true, null);
             },
             .clone => |op| {
                 if (inst.result) |reg| {
@@ -27786,16 +27794,7 @@ pub const NativeLinker = struct {
                         }
 
                         if (self.functionMayRaise(op.func_name)) {
-                            try writer.writeAll("    if (runtime.hasException()) {\n");
-                            try writer.writeAll("        @branchHint(.unlikely);\n");
-                            try self.generateCleanupCode(writer);
-                            if (self.current_exception_handler) |handler_idx| {
-                                try writer.print("        current_block = {d};\n", .{handler_idx});
-                                try writer.print("        continue;\n", .{});
-                            } else {
-                                try writer.writeAll("        return error.RuntimeError;\n");
-                            }
-                            try writer.writeAll("    }\n");
+                            try self.emitExceptionRoute(writer, "    ", true, null);
                         }
                     } else {
                         // 无返回值寄存器
@@ -28019,16 +28018,7 @@ pub const NativeLinker = struct {
                         }
 
                         if (self.functionMayRaise(op.func_name)) {
-                            try writer.writeAll("    if (runtime.hasException()) {\n");
-                            try writer.writeAll("        @branchHint(.unlikely);\n");
-                            try self.generateCleanupCode(writer);
-                            if (self.current_exception_handler) |handler_idx| {
-                                try writer.print("        current_block = {d};\n", .{handler_idx});
-                                try writer.print("        continue;\n", .{});
-                            } else {
-                                try writer.writeAll("        return error.RuntimeError;\n");
-                            }
-                            try writer.writeAll("    }\n");
+                            try self.emitExceptionRoute(writer, "    ", true, null);
                         }
                     }
                 } // end else (not error_suppress)
@@ -28074,16 +28064,7 @@ pub const NativeLinker = struct {
                     }
                 }
 
-                try writer.writeAll("    if (runtime.hasException()) {\n");
-                try writer.writeAll("        @branchHint(.unlikely);\n");
-                try self.generateCleanupCode(writer);
-                if (self.current_exception_handler) |handler_idx| {
-                    try writer.print("        current_block = {d};\n", .{handler_idx});
-                    try writer.writeAll("        continue;\n");
-                } else {
-                    try writer.writeAll("        return error.RuntimeError;\n");
-                }
-                try writer.writeAll("    }\n");
+                try self.emitExceptionRoute(writer, "    ", true, null);
             },
             .array_new => |op| {
                 _ = op;
@@ -28137,16 +28118,7 @@ pub const NativeLinker = struct {
                         }
                         try writer.writeAll(", runtime.runtime_allocator);\n");
                         // 普通对象作数组用 ⇒ helper 抛 Error（PHP 同款）；offsetGet 也可能抛
-                        try writer.writeAll("    if (runtime.hasException()) {\n");
-                        try writer.writeAll("        @branchHint(.unlikely);\n");
-                        try self.generateCleanupCode(writer);
-                        if (self.current_exception_handler) |handler_idx| {
-                            try writer.print("        current_block = {d};\n", .{handler_idx});
-                            try writer.writeAll("        continue;\n");
-                        } else {
-                            try writer.writeAll("        return error.RuntimeError;\n");
-                        }
-                        try writer.writeAll("    }\n");
+                        try self.emitExceptionRoute(writer, "    ", true, null);
                     } else {
                         try writer.writeAll("    ");
                         try self.writeRegAssignmentPrefix(writer, reg.id);
@@ -28166,16 +28138,7 @@ pub const NativeLinker = struct {
                         try writer.writeAll(", runtime.runtime_allocator);\n");
                         // ★F-86-d2：普通对象作数组用 ⇒ Error；非法 string offset ⇒ TypeError；offsetGet 也可能抛
                         if (!op.get_ref) {
-                            try writer.writeAll("    if (runtime.hasException()) {\n");
-                            try writer.writeAll("        @branchHint(.unlikely);\n");
-                            try self.generateCleanupCode(writer);
-                            if (self.current_exception_handler) |handler_idx| {
-                                try writer.print("        current_block = {d};\n", .{handler_idx});
-                                try writer.writeAll("        continue;\n");
-                            } else {
-                                try writer.writeAll("        return error.RuntimeError;\n");
-                            }
-                            try writer.writeAll("    }\n");
+                            try self.emitExceptionRoute(writer, "    ", true, null);
                         }
                     }
                 }
@@ -28233,16 +28196,7 @@ pub const NativeLinker = struct {
                     try writer.print("            reg_{d}{s} = __arr_deref;\n", .{ op.array.id, str_op_suffix });
                 }
                 // 空串赋偏移会抛可捕获 `Error`（F-202 契约）⇒ 字符串分支内补异常路由
-                try writer.writeAll("            if (runtime.hasException()) {\n");
-                try writer.writeAll("                @branchHint(.unlikely);\n");
-                try self.generateCleanupCode(writer);
-                if (self.current_exception_handler) |handler_idx| {
-                    try writer.print("                current_block = {d};\n", .{handler_idx});
-                    try writer.writeAll("                continue;\n");
-                } else {
-                    try writer.writeAll("                return error.RuntimeError;\n");
-                }
-                try writer.writeAll("            }\n");
+                try self.emitExceptionRoute(writer, "            ", true, null);
                 try writer.writeAll("        } else if (__arr_deref.isArray()) {\n");
                 // ★F-201（R-288）：局部变量的元素写必须先 COW 再落盘。
                 //   `$a[$k] = v` 的常规 IR 是「load 出临时 → array.set → store 回 alloca」；
@@ -28292,16 +28246,7 @@ pub const NativeLinker = struct {
                 // ★015-续：标量根写对齐 PHP 8.5.8——int/float/true ⇒ 可捕获 Error；
                 //   false ⇒ Deprecated 兜底（变量根建链由 015 接管）；null 静默（建链由 015 接管）。
                 try writer.writeAll("            try runtime.php_array_write_type_guard(__arr_deref, runtime.runtime_allocator);\n");
-                try writer.writeAll("            if (runtime.hasException()) {\n");
-                try writer.writeAll("                @branchHint(.unlikely);\n");
-                try self.generateCleanupCode(writer);
-                if (self.current_exception_handler) |handler_idx| {
-                    try writer.print("                current_block = {d};\n", .{handler_idx});
-                    try writer.writeAll("                continue;\n");
-                } else {
-                    try writer.writeAll("                return error.RuntimeError;\n");
-                }
-                try writer.writeAll("            }\n");
+                try self.emitExceptionRoute(writer, "            ", true, null);
                 try writer.writeAll("        }\n");
                 try writer.writeAll("    }\n");
             },
@@ -28452,16 +28397,7 @@ pub const NativeLinker = struct {
                 // ★015-续：非对象非数组 ⇒ 类型卫兵（防 asArray() UB 崩溃，并抛 PHP 同款 Error）。
                 try writer.print("    }} else if (!reg_{d}{s}.isArray()) {{\n", .{ op.array.id, arr_deref });
                 try writer.print("        try runtime.php_array_push_type_guard(reg_{d}{s}, runtime.runtime_allocator);\n", .{ op.array.id, arr_deref });
-                try writer.writeAll("        if (runtime.hasException()) {\n");
-                try writer.writeAll("            @branchHint(.unlikely);\n");
-                try self.generateCleanupCode(writer);
-                if (self.current_exception_handler) |handler_idx| {
-                    try writer.print("            current_block = {d};\n", .{handler_idx});
-                    try writer.writeAll("            continue;\n");
-                } else {
-                    try writer.writeAll("            return error.RuntimeError;\n");
-                }
-                try writer.writeAll("        }\n");
+                try self.emitExceptionRoute(writer, "        ", true, null);
                 try writer.writeAll("    } else {\n");
                 if (push_arr_is_alloca) {
                     // AOT-COW-001: 数组 push 前检查 COW（ref_count > 1 时克隆）
@@ -28709,16 +28645,7 @@ pub const NativeLinker = struct {
                 }
 
                 // 检查异常（构造器可见性/构造器内 throw）
-                try writer.writeAll("    if (runtime.hasException()) {\n");
-                try writer.writeAll("        @branchHint(.unlikely);\n");
-                try self.generateCleanupCode(writer);
-                if (self.current_exception_handler) |handler_idx| {
-                    try writer.print("        current_block = {d};\n", .{handler_idx});
-                    try writer.print("        continue;\n", .{});
-                } else {
-                    try writer.writeAll("        return error.RuntimeError;\n");
-                }
-                try writer.writeAll("    }\n");
+                try self.emitExceptionRoute(writer, "    ", true, null);
             },
             .property_get => |op| {
                 if (inst.result) |reg| {
@@ -28761,16 +28688,7 @@ pub const NativeLinker = struct {
                         }
                     }
                     // 属性可见性检查可能抛出 PHP 异常（Error），需要检查并路由到 catch 块
-                    try writer.writeAll("    if (runtime.hasException()) {\n");
-                    try writer.writeAll("        @branchHint(.unlikely);\n");
-                    try self.generateCleanupCode(writer);
-                    if (self.current_exception_handler) |handler_idx| {
-                        try writer.print("        current_block = {d};\n", .{handler_idx});
-                        try writer.writeAll("        continue;\n");
-                    } else {
-                        try writer.writeAll("        return error.RuntimeError;\n");
-                    }
-                    try writer.writeAll("    }\n");
+                    try self.emitExceptionRoute(writer, "    ", true, null);
                 }
             },
             .property_set => |op| {
@@ -28817,16 +28735,7 @@ pub const NativeLinker = struct {
                     try writer.writeAll(");\n");
                 }
                 // 属性可见性检查可能抛出 PHP 异常（Error），需要检查并路由到 catch 块
-                try writer.writeAll("    if (runtime.hasException()) {\n");
-                try writer.writeAll("        @branchHint(.unlikely);\n");
-                try self.generateCleanupCode(writer);
-                if (self.current_exception_handler) |handler_idx| {
-                    try writer.print("        current_block = {d};\n", .{handler_idx});
-                    try writer.writeAll("        continue;\n");
-                } else {
-                    try writer.writeAll("        return error.RuntimeError;\n");
-                }
-                try writer.writeAll("    }\n");
+                try self.emitExceptionRoute(writer, "    ", true, null);
             },
             .method_call => |op| blk: {
                 const obj_tag = @as(std.meta.Tag(IR.Type), op.object.type_);
@@ -28954,16 +28863,7 @@ pub const NativeLinker = struct {
                     }
                 }
 
-                try writer.writeAll("    if (runtime.hasException()) {\n");
-                try writer.writeAll("        @branchHint(.unlikely);\n");
-                try self.generateCleanupCode(writer);
-                if (self.current_exception_handler) |handler_idx| {
-                    try writer.print("        current_block = {d};\n", .{handler_idx});
-                    try writer.print("        continue;\n", .{});
-                } else {
-                    try writer.writeAll("        return error.RuntimeError;\n");
-                }
-                try writer.writeAll("    }\n");
+                try self.emitExceptionRoute(writer, "    ", true, null);
             },
             .static_method_call => |op| blk: {
                 const escaped_class = try self.escapeString(op.class_name);
@@ -29095,16 +28995,7 @@ pub const NativeLinker = struct {
                         }
                     }
 
-                    try writer.writeAll("        if (runtime.hasException()) {\n");
-                    try writer.writeAll("            @branchHint(.unlikely);\n");
-                    try self.generateCleanupCode(writer);
-                    if (self.current_exception_handler) |handler_idx| {
-                        try writer.print("            current_block = {d};\n", .{handler_idx});
-                        try writer.print("            continue;\n", .{});
-                    } else {
-                        try writer.writeAll("            return error.RuntimeError;\n");
-                    }
-                    try writer.writeAll("        }\n");
+                    try self.emitExceptionRoute(writer, "        ", true, null);
                     try writer.writeAll("    }\n");
                     break :blk;
                 }
@@ -29144,16 +29035,7 @@ pub const NativeLinker = struct {
                         try writer.writeAll(", runtime.runtime_allocator);\n");
                     }
                     try writer.writeAll("    }\n");
-                    try writer.writeAll("    if (runtime.hasException()) {\n");
-                    try writer.writeAll("        @branchHint(.unlikely);\n");
-                    try self.generateCleanupCode(writer);
-                    if (self.current_exception_handler) |handler_idx| {
-                        try writer.print("        current_block = {d};\n", .{handler_idx});
-                        try writer.print("        continue;\n", .{});
-                    } else {
-                        try writer.writeAll("        return error.RuntimeError;\n");
-                    }
-                    try writer.writeAll("    }\n");
+                    try self.emitExceptionRoute(writer, "    ", true, null);
                     break :blk;
                 }
 
@@ -29258,16 +29140,7 @@ pub const NativeLinker = struct {
                         try writer.print("    reg_{d} = try runtime.php_get_static_property(\"{s}\", \"{s}\");\n", .{ reg.id, escaped_class, escaped_prop });
                     }
                     // 静态属性可见性检查可能抛出 PHP 异常（Error），需要检查并路由到 catch 块
-                    try writer.writeAll("    if (runtime.hasException()) {\n");
-                    try writer.writeAll("        @branchHint(.unlikely);\n");
-                    try self.generateCleanupCode(writer);
-                    if (self.current_exception_handler) |handler_idx| {
-                        try writer.print("        current_block = {d};\n", .{handler_idx});
-                        try writer.writeAll("        continue;\n");
-                    } else {
-                        try writer.writeAll("        return error.RuntimeError;\n");
-                    }
-                    try writer.writeAll("    }\n");
+                    try self.emitExceptionRoute(writer, "    ", true, null);
                 }
             },
             .static_property_set => |op| {
@@ -29299,16 +29172,7 @@ pub const NativeLinker = struct {
                     try writer.writeAll(");\n");
                 }
                 // 静态属性可见性检查可能抛出 PHP 异常（Error），需要检查并路由到 catch 块
-                try writer.writeAll("    if (runtime.hasException()) {\n");
-                try writer.writeAll("        @branchHint(.unlikely);\n");
-                try self.generateCleanupCode(writer);
-                if (self.current_exception_handler) |handler_idx| {
-                    try writer.print("        current_block = {d};\n", .{handler_idx});
-                    try writer.writeAll("        continue;\n");
-                } else {
-                    try writer.writeAll("        return error.RuntimeError;\n");
-                }
-                try writer.writeAll("    }\n");
+                try self.emitExceptionRoute(writer, "    ", true, null);
             },
             // ============ 异常处理指令 ============
             .try_begin => {
