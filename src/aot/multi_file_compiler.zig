@@ -495,6 +495,9 @@ pub const MultiFileCompiler = struct {
                     new_func.name_owned = true;
                     const once_name = try std.fmt.allocPrint(self.allocator, "__aot_file_once_{d}", .{file_idx});
                     const flag_name = try std.fmt.allocPrint(self.allocator, "__aot_file_included_{d}", .{file_idx});
+                    if (self.options.verbose) {
+                        std.debug.print("  File unit {d}: {s}\n", .{ file_idx, file_path });
+                    }
                     try file_units.append(self.allocator, .{
                         .path = file_path,
                         .main_name = renamed,

@@ -8168,19 +8168,52 @@ pub const NativeLinker = struct {
                 try self.generateLabelDrivenBlockRange(writer, func, 0, func.blocks.items.len, filtered_cleanup.items, &processed, &loop_label_counter, "    ");
 
         // 检查是否所有块都已处理
+        // ★AOT-CODEGEN-026：只要求「从入口 CFG 可达」的块全部处理。
+        //   常量折叠后的死分支仍保留在 func.blocks 中（典型：Composer autoload.php 的
+        //   `if (PHP_VERSION_ID < 50600) { ... }`），walker 正确跳过它们；
+        //   若把它们计入未处理会误判为生成失败（合法 PHP 无法编译）。
+        var reachable = std.AutoHashMap(usize, void).init(self.allocator);
+        defer reachable.deinit();
+        {
+            var rstack: std.ArrayList(usize) = .empty;
+            defer rstack.deinit(self.allocator);
+            if (func.blocks.items.len > 0) {
+                try reachable.put(0, {});
+                try rstack.append(self.allocator, 0);
+            }
+            while (rstack.pop()) |rbi| {
+                if (rbi >= func.blocks.items.len) continue;
+                const term_r = func.blocks.items[rbi].terminator orelse continue;
+                switch (term_r) {
+                    .br => |t| try pushBlockIndex(&reachable, &rstack, self.allocator, t.index),
+                    .cond_br => |cb| {
+                        try pushBlockIndex(&reachable, &rstack, self.allocator, cb.then_block.index);
+                        try pushBlockIndex(&reachable, &rstack, self.allocator, cb.else_block.index);
+                    },
+                    .switch_ => |sw| {
+                        for (sw.cases) |case| {
+                            try pushBlockIndex(&reachable, &rstack, self.allocator, case.block.index);
+                        }
+                        try pushBlockIndex(&reachable, &rstack, self.allocator, sw.default.index);
+                    },
+                    else => {},
+                }
+            }
+        }
+
         var all_processed = true;
         for (0..func.blocks.items.len) |i| {
             // ★F-222-c：发射过但因共享未标 processed 的块豁免（emitChainToCond 登记）
-            if (!processed.contains(i) and !self.emitted_shared_blocks.contains(i)) {
-                all_processed = false;
-                break;
-            }
+            if (processed.contains(i) or self.emitted_shared_blocks.contains(i)) continue;
+            if (!reachable.contains(i)) continue; // 死分支：CFG 不可达，允许未处理
+            all_processed = false;
+            break;
         }
 
         if (!all_processed) {
             std.debug.print("[AST-DIRECT-FAIL] function={s} unprocessed blocks:", .{func.name});
             for (0..func.blocks.items.len) |i| {
-                if (!processed.contains(i)) {
+                if (!processed.contains(i) and reachable.contains(i)) {
                     std.debug.print(" {d}:{s}", .{ i, func.blocks.items[i].label });
                 }
             }
@@ -8826,6 +8859,43 @@ pub const NativeLinker = struct {
         self.return_generated = false;
         self.break_generated = false;
         return true;
+    }
+
+    /// AOT-CODEGEN-026：if-without-else 守卫内联发射。
+    /// 形态：嵌套块的 cond_br 假边直落**外层共享延续**（如 throw/后续语句块），
+    /// 只有真臂属于本臂。旧路径对 cond_br 终止符落 `else => {}`，真臂整段静默丢失
+    /// ⇒ 块永不标 processed（Composer autoload.php 的 elseif 链 AST-DIRECT-FAIL）。
+    /// 调用方负责在 if 闭合后发射共享延续块。
+    fn emitGuardedThenArm(
+        self: *Self,
+        writer: anytype,
+        func: *const IR.Function,
+        cond_blk: *const IR.BasicBlock,
+        shared_else: ?*const IR.BasicBlock,
+        cleanup_regs: []const usize,
+        processed: *std.AutoHashMap(usize, void),
+        loop_label_counter: *u32,
+        indent: []const u8,
+    ) !void {
+        const t = cond_blk.terminator orelse return;
+        if (t != .cond_br) return;
+        // 仅收口「假边=外层共享延续」形态；其它形态（真实 else 臂）保持既有行为。
+        if (shared_else) |se| {
+            if (t.cond_br.else_block != se) return;
+        } else return;
+        var then_i: ?usize = null;
+        for (0..func.blocks.items.len) |gbi| {
+            if (func.blocks.items[gbi] == t.cond_br.then_block) {
+                then_i = gbi;
+                break;
+            }
+        }
+        const ti = then_i orelse return;
+        try writer.print("{s}if (", .{indent});
+        try self.writeConditionExpr(writer, t.cond_br.cond.id, t.cond_br.cond.type_);
+        try writer.print(") {{\n", .{});
+        try self.generateLabelDrivenBlockRange(writer, func, ti, ti + 1, cleanup_regs, processed, loop_label_counter, indent);
+        try writer.print("{s}}}\n", .{indent});
     }
 
     /// ★AOT-CODEGEN-012 验收（F-2b）：臂内嵌套 **if-with-else** 的内联发射。
@@ -9740,15 +9810,27 @@ pub const NativeLinker = struct {
                                             if (!std.mem.startsWith(u8, func.blocks.items[gi].label, "logical_merge_")) break :blk2 false;
                                             const gm_blk = func.blocks.items[gi];
                                             const gm_t = gm_blk.terminator orelse break :blk2 false;
-                                            if (gm_t != .br) break :blk2 false;
-                                            var hop_to_outer = false;
-                                            for (0..func.blocks.items.len) |obi| {
-                                                if (func.blocks.items[obi] == gm_t.br) {
-                                                    hop_to_outer = (obi == nested_else_idx.?);
-                                                    break;
+                                            // AOT-CODEGEN-026：短路 merge 自身终止符有两种形态：
+                                            //   ① .br 直落外层共享 merge（纯值短路，merge 只产出值）；
+                                            //   ② .cond_br：短路结果直接当条件用（Composer autoload 的
+                                            //      `if (A || B) { fwrite(…); }` 嵌在 if 臂内），其 else 边
+                                            //      为外层共享延续（如 throw）。②必须在 gate 闭合后继续
+                                            //      发射守卫臂，否则该臂永不处理（AST-DIRECT-FAIL）。
+                                            if (gm_t == .br) {
+                                                var hop_to_outer = false;
+                                                for (0..func.blocks.items.len) |obi| {
+                                                    if (func.blocks.items[obi] == gm_t.br) {
+                                                        hop_to_outer = (obi == nested_else_idx.?);
+                                                        break;
+                                                    }
                                                 }
+                                                if (!hop_to_outer) break :blk2 false;
+                                            } else if (gm_t != .cond_br) {
+                                                // ②：假边可能是外层共享延续，也可能是真实 else 臂
+                                                //（`if (A || B) { … } elseif (…) { … }`），两种都在
+                                                // gate 闭合后由下方 .cond_br 展开块处理。
+                                                break :blk2 false;
                                             }
-                                            if (!hop_to_outer) break :blk2 false;
                                             const gr_blk = func.blocks.items[gr];
                                             const gr_t = gr_blk.terminator orelse break :blk2 false;
                                             if (gr_t != .br or gr_t.br != gm_blk) break :blk2 false;
@@ -9818,6 +9900,69 @@ pub const NativeLinker = struct {
                                                                 try self.writePtrAwareAssign(writer, then_indent, result.id, incoming.value.id);
                                                                 break;
                                                             }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            // AOT-CODEGEN-026：短路 merge 结果作条件（.cond_br 形态）——
+                                            // gate 已把 merge 值物化到两边，此处补发守卫真臂；假边是外层
+                                            // 共享延续块，交由本 handler 闭合后统一发射。
+                                            if (gm_blk.terminator) |gm_t_emit| {
+                                                if (gm_t_emit == .cond_br) {
+                                                    const gm_cb_emit = gm_t_emit.cond_br;
+                                                    for (gm_blk.instructions.items, 0..) |inst_m, inst_m_i| {
+                                                        if (inst_m.op == .phi) continue;
+                                                        try writer.writeAll(then_indent);
+                                                        try self.generateInstructionTracked(writer.list, inst_m, gm_blk, inst_m_i);
+                                                    }
+                                                    var mt_idx_emit: ?usize = null;
+                                                    for (0..func.blocks.items.len) |mti_e| {
+                                                        if (func.blocks.items[mti_e] == gm_cb_emit.then_block) {
+                                                            mt_idx_emit = mti_e;
+                                                            break;
+                                                        }
+                                                    }
+                                                    if (mt_idx_emit) |mti_e| {
+                                                        var me_idx_emit: ?usize = null;
+                                                        for (0..func.blocks.items.len) |mei_e| {
+                                                            if (func.blocks.items[mei_e] == gm_cb_emit.else_block) {
+                                                                me_idx_emit = mei_e;
+                                                                break;
+                                                            }
+                                                        }
+                                                        const else_is_outer_emit = if (me_idx_emit) |mei_e|
+                                                            (nested_else_idx != null and mei_e == nested_else_idx.?)
+                                                        else
+                                                            true;
+                                                        try writer.print("{s}if (", .{then_indent});
+                                                        try self.writeConditionExpr(writer, gm_cb_emit.cond.id, gm_cb_emit.cond.type_);
+                                                        try writer.print(") {{\n", .{});
+                                                        try self.generateLabelDrivenBlockRange(writer, func, mti_e, mti_e + 1, cleanup_regs, processed, loop_label_counter, then_indent);
+                                                        // 假边是真实 else 臂（如 elseif 链）时就地内联；
+                                                        // 假边为外层共享延续时交本 handler 闭合后统一发射。
+                                                        if (!else_is_outer_emit) {
+                                                            if (me_idx_emit) |mei_e| {
+                                                                if (!processed.contains(mei_e)) {
+                                                                    try processed.put(mei_e, {});
+                                                                    const me_blk = func.blocks.items[mei_e];
+                                                                    try writer.print("{s}}} else {{\n", .{then_indent});
+                                                                    for (me_blk.instructions.items, 0..) |inst_me, inst_me_i| {
+                                                                        try writer.writeAll(gor_indent);
+                                                                        try self.generateInstructionTracked(writer.list, inst_me, me_blk, inst_me_i);
+                                                                    }
+                                                                    if (me_blk.terminator) |me_t| {
+                                                                        switch (me_t) {
+                                                                            .cond_br => try self.emitGuardedThenArm(writer, func, me_blk, if (nested_else_idx) |nei_g| func.blocks.items[nei_g] else null, cleanup_regs, processed, loop_label_counter, gor_indent),
+                                                                            .throw => |tr_me| try self.writeThrowTerminator(writer, tr_me, cleanup_regs, gor_indent),
+                                                                            .br => |br_me| try self.materializeEdgePhi(writer, br_me, me_blk, gor_indent),
+                                                                            else => {},
+                                                                        }
+                                                                    }
+                                                                    try writer.print("{s}}}\n", .{then_indent});
+                                                                }
+                                                            }
+                                                        } else {
+                                                            try writer.print("{s}}}\n", .{then_indent});
                                                         }
                                                     }
                                                 }
@@ -10021,6 +10166,11 @@ pub const NativeLinker = struct {
                                                             },
                                                             .throw => |tr_fb| try self.writeThrowTerminator(writer, tr_fb, cleanup_regs, fb_indent),
                                                             .br => |brt_fb| try self.materializeEdgePhi(writer, brt_fb, gtb_fb, fb_indent),
+                                                            .cond_br => {
+                                                                // AOT-CODEGEN-026：臂尾 elseif 链——假边落外层共享
+                                                                // 延续，真臂就地守卫生成（旧代码整体静默）。
+                                                                try self.emitGuardedThenArm(writer, func, gtb_fb, if (nested_else_idx) |nei_g| func.blocks.items[nei_g] else null, cleanup_regs, processed, loop_label_counter, fb_indent);
+                                                            },
                                                             else => {},
                                                         }
                                                     }
@@ -10043,6 +10193,11 @@ pub const NativeLinker = struct {
                                                             },
                                                             .throw => |tr_fb| try self.writeThrowTerminator(writer, tr_fb, cleanup_regs, fb_indent),
                                                             .br => |brt_fb| try self.materializeEdgePhi(writer, brt_fb, geb_fb, fb_indent),
+                                                            .cond_br => {
+                                                                // AOT-CODEGEN-026：else 块即 elseif 链头（如
+                                                                // `elseif (!headers_sent()) { … }`），真臂就地守卫发射。
+                                                                try self.emitGuardedThenArm(writer, func, geb_fb, if (nested_else_idx) |nei_g| func.blocks.items[nei_g] else null, cleanup_regs, processed, loop_label_counter, fb_indent);
+                                                            },
                                                             else => {},
                                                         }
                                                     }
@@ -10970,7 +11125,13 @@ pub const NativeLinker = struct {
                                             // 恒 false）。直接展开为 if (cond) { merge←cond边 } else {
                                             // <rhs 指令>; merge←rhs边 }，并标记两块已处理。
                                             const nested_is_shortcircuit = std.mem.startsWith(u8, nested_cb.then_block.label, "logical_merge_") and
-                                                std.mem.startsWith(u8, nested_cb.else_block.label, "logical_rhs_");
+                                                std.mem.startsWith(u8, nested_cb.else_block.label, "logical_rhs_") and
+                                                // ★AOT-CODEGEN-026：merge 块自身以 cond_br 终止（短路结果直接当
+                                                //   if 条件用，如 `if (!A || B) { ... }` 嵌套在 if 内）时，
+                                                //   本路径只适合「纯值合并」；吞掉 cond_br 会让其 then/else 臂
+                                                //   永远不处理（Composer autoload.php 的 AST-DIRECT-FAIL）。
+                                                !(nested_cb.then_block.terminator != null and
+                                                    nested_cb.then_block.terminator.? == .cond_br);
                                             if (nested_is_shortcircuit) {
                                                 const nmerge_blk = nested_cb.then_block;
                                                 const nrhs_blk = nested_cb.else_block;
