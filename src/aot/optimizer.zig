@@ -2040,6 +2040,12 @@ pub const IROptimizer = struct {
             for (idf.items) |block| {
                 // Insert Phi node
                 const phi_reg = func.newRegister(alloca.op.alloca.type_);
+                // ★AOT-CODEGEN-025 D1：phi 结果就是循环/分支合并后的变量值，登记为变量所有
+                if (alloca.result) |alloca_reg| {
+                    if (func.var_names.contains(alloca_reg.id)) {
+                        try func.var_owned_regs.put(self.allocator, phi_reg.id, {});
+                    }
+                }
                 const phi_inst = try self.allocator.create(Instruction);
                 phi_inst.* = .{
                     .result = phi_reg,
@@ -2674,6 +2680,14 @@ pub const IROptimizer = struct {
                 },
                 .store => |op| {
                     if (reg_to_alloca.get(op.ptr.id)) |alloca| {
+                        // ★AOT-CODEGEN-025 D1：登记「该值寄存器被 PHP 变量持有」。
+                        //   提升后变量没有 home 槽，codegen 的 liveness 提前归还会把它当临时量，
+                        //   导致变量在最后一次使用即析构（PHP 语义：活到作用域退出/覆盖写）。
+                        if (alloca.result) |alloca_reg| {
+                            if (func.var_names.contains(alloca_reg.id)) {
+                                try func.var_owned_regs.put(self.allocator, op.value.id, {});
+                            }
+                        }
                         // Push value to stack
                         var stack = current_values.getPtr(alloca);
                         if (stack == null) {

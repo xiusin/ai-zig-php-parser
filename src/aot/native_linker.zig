@@ -373,6 +373,8 @@ pub const NativeLinker = struct {
     current_alloca_regs: ?*const std.AutoHashMap(usize, void) = null,
     current_this_regs: ?*const std.AutoHashMap(usize, void) = null,
     current_var_name_map: ?*const std.AutoHashMap(usize, []const u8) = null,
+    /// ★AOT-CODEGEN-025 D1：mem2reg 后仍被 PHP 变量持有的值寄存器（见 ir.Function.var_owned_regs）
+    current_var_owned_regs: ?*const std.AutoHashMapUnmanaged(u32, void) = null,
     /// ★F-136c（R-333）：捕获绑定槽集合（store.value ∈ capture_get 结果 ⇒ store.ptr）。
     ///   此类槽内是 val_assign COW 克隆体，optimized_alloca 守卫须对其放行。
     current_capture_bound_slots: ?*const std.AutoHashMap(usize, void) = null,
@@ -405,6 +407,8 @@ pub const NativeLinker = struct {
     /// （先 `__isset` 再按需 `__get`），与 `??` 链的 `php_object_get_coalesce` 区分。
     current_isset_chain_regs: ?*const std.AutoHashMap(usize, void) = null,
     current_unset_regs: ?*std.AutoHashMap(usize, void) = null,
+    /// 被 store 到 alloca 的源寄存器（槽已持有那份引用 ⇒ ret 前清理须跳过）
+    current_stored_to_alloca: ?*const std.AutoHashMap(usize, void) = null,
     ref_param_alloca_map: ?*std.AutoHashMap(usize, usize) = null,
     current_ref_capture_allocas: ?*const std.AutoHashMap(usize, usize) = null,
     current_make_ref_allocas: ?*const std.AutoHashMap(usize, void) = null,
@@ -1031,18 +1035,42 @@ pub const NativeLinker = struct {
         }
     }
 
-    /// 生成函数返回前的 cleanup 代码（排除返回值寄存器）
-    /// 统一处理：跳过返回寄存器、this/ctx、ref_param_alloca、ref_ptr、不应释放的寄存器
-    fn writeCleanupExcludingReturn(self: *Self, writer: anytype, cleanup_regs: []const usize, ret_val: ?IR.Register, indent: []const u8) !void {
-        if (cleanup_regs.len == 0) return;
-        try writer.print("{s}// Cleanup\n", .{indent});
+    /// ★AOT-CODEGEN-024（P1）：统一清理发射选项。
+    ///   历史上 ret 前清理有 40+ 处内联循环，过滤口径分三档漂移（漏 $this / ref_ptr /
+    ///   引用参数 alloca / shouldReleaseReg）。这里把「额外」口径显式化，默认 = 完整过滤。
+    const CleanupOptions = struct {
+        /// 行首额外空格数（部分站点在 indent 之上再缩进 4 格）
+        pad: usize = 0,
+        /// 跳过 alloca 槽（只清临时量的场景）
+        skip_alloca: bool = false,
+        /// 跳过被 store 到 alloca 的源寄存器（槽已持有那份引用）
+        skip_stored_to_alloca: bool = false,
+        /// 跳过已 unset 的槽（槽已被置空）
+        skip_unset: bool = false,
+        /// 捕获绑定槽放行（F-136c：optimized_alloca 守卫假定不成立）
+        allow_capture_bound: bool = false,
+    };
+
+    fn writeCleanupIndent(_: *Self, writer: anytype, indent: []const u8, pad: usize) !void {
+        try writer.writeAll(indent);
+        var i: usize = 0;
+        while (i < pad) : (i += 1) try writer.writeByte(' ');
+    }
+
+    /// 统一清理循环（不含注释头）：ret / throw / 无终止符块的清理共用同一过滤口径。
+    /// excluded = 返回值 / 异常对象寄存器（不清理）。
+    fn emitCleanupBody(self: *Self, writer: anytype, cleanup_regs: []const usize, excluded: ?usize, indent: []const u8, opts: CleanupOptions) !void {
         for (cleanup_regs) |reg_id| {
-            // 跳过返回值寄存器（防止 use-after-free）
-            const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-            if (is_return_reg) continue;
-            // 跳过不应释放的寄存器
-            if (!self.shouldReleaseReg(reg_id)) continue;
-            // 跳过 $this 寄存器
+            if (excluded) |ex| {
+                if (ex == reg_id) continue;
+            }
+            const is_capture_bound = if (self.current_capture_bound_slots) |cbs| cbs.contains(reg_id) else false;
+            const releasable = if (opts.allow_capture_bound)
+                (self.shouldReleaseReg(reg_id) or is_capture_bound)
+            else
+                self.shouldReleaseReg(reg_id);
+            if (!releasable) continue;
+            // 跳过 $this 寄存器（持有 ctx 借用引用，不可释放）
             if (self.current_this_regs) |tr| {
                 if (tr.contains(reg_id)) continue;
             }
@@ -1052,12 +1080,43 @@ pub const NativeLinker = struct {
             if (self.current_ref_ptr_regs) |rpr| {
                 if (rpr.contains(reg_id)) continue;
             }
+            if (opts.skip_alloca and self.isAllocaReg(reg_id)) continue;
+            if (opts.skip_stored_to_alloca) {
+                if (self.current_stored_to_alloca) |sta| {
+                    if (sta.contains(reg_id)) continue;
+                }
+            }
+            if (opts.skip_unset) {
+                if (self.current_unset_regs) |ur| {
+                    if (ur.contains(reg_id)) continue;
+                }
+            }
+            try self.writeCleanupIndent(writer, indent, opts.pad);
+            // release 对 null 是 no-op（Value.release 首个分支外直接回落）⇒ 无需 isNull 守卫，
+            // 守卫只增生成码与分支。alloca 槽走 `.*` 解引用。
             if (self.isAllocaReg(reg_id)) {
-                try writer.print("{s}reg_{d}.*.release(runtime.runtime_allocator);\n", .{ indent, reg_id });
+                try writer.print("reg_{d}.*.release(runtime.runtime_allocator);\n", .{reg_id});
             } else {
-                try writer.print("{s}if (!reg_{d}.isNull()) reg_{d}.release(runtime.runtime_allocator);\n", .{ indent, reg_id, reg_id });
+                try writer.print("reg_{d}.release(runtime.runtime_allocator);\n", .{reg_id});
             }
         }
+    }
+
+    /// 统一 ret 前清理发射点（`// Cleanup` 头 + 循环）。
+    fn emitCleanup(self: *Self, code: *std.ArrayList(u8), cleanup_regs: []const usize, ret_val: ?IR.Register, indent: []const u8, opts: CleanupOptions) !void {
+        if (cleanup_regs.len == 0) return;
+        var writer = ListWriter{ .list = code, .allocator = self.allocator };
+        try self.writeCleanupIndent(writer, indent, opts.pad);
+        try writer.writeAll("// Cleanup\n");
+        try self.emitCleanupBody(writer, cleanup_regs, if (ret_val) |reg| reg.id else null, indent, opts);
+    }
+
+    /// 生成函数返回前的 cleanup 代码（排除返回值寄存器）
+    /// 统一处理：跳过返回寄存器、this/ctx、ref_param_alloca、ref_ptr、不应释放的寄存器
+    fn writeCleanupExcludingReturn(self: *Self, writer: anytype, cleanup_regs: []const usize, ret_val: ?IR.Register, indent: []const u8) !void {
+        if (cleanup_regs.len == 0) return;
+        try writer.print("{s}// Cleanup\n", .{indent});
+        try self.emitCleanupBody(writer, cleanup_regs, if (ret_val) |reg| reg.id else null, indent, .{});
     }
 
     /// 生成 throw 终止符的代码（在 AST-Direct 路径中使用）
@@ -1071,22 +1130,7 @@ pub const NativeLinker = struct {
         // 清理资源（排除异常对象本身）
         if (cleanup_regs.len > 0) {
             try writer.print("{s}// Cleanup before throw\n", .{indent});
-            for (cleanup_regs) |reg_id| {
-                if (reg_id == ex_reg.id) continue;
-                if (!self.shouldReleaseReg(reg_id)) continue;
-                if (self.current_this_regs) |tr| {
-                    if (tr.contains(reg_id)) continue;
-                }
-                if (self.isRefParamAlloca(reg_id)) continue;
-                if (self.current_ref_ptr_regs) |rpr| {
-                    if (rpr.contains(reg_id)) continue;
-                }
-                if (self.isAllocaReg(reg_id)) {
-                    try writer.print("{s}reg_{d}.*.release(runtime.runtime_allocator);\n", .{ indent, reg_id });
-                } else {
-                    try writer.print("{s}if (!reg_{d}.isNull()) reg_{d}.release(runtime.runtime_allocator);\n", .{ indent, reg_id, reg_id });
-                }
-            }
+            try self.emitCleanupBody(writer, cleanup_regs, ex_reg.id, indent, .{});
         }
         // F-133: setException 已 retain 一份；该路径立即返回，异常对象寄存器自身引用在此归还
         //（上面的 cleanup 循环按设计跳过 ex_reg）。
@@ -7199,6 +7243,8 @@ pub const NativeLinker = struct {
 
         self.current_var_name_map = &var_name_map;
         defer self.current_var_name_map = null;
+        self.current_var_owned_regs = &func.var_owned_regs;
+        defer self.current_var_owned_regs = null;
 
         // 预扫描：找出被传给 by-ref 内建函数第一个参数的寄存器
         var byref_regs = std.AutoHashMap(usize, void).init(self.allocator);
@@ -7460,6 +7506,10 @@ pub const NativeLinker = struct {
         while (cleanup_set_it.next()) |key| {
             try cleanup_registers.append(self.allocator, key.*);
         }
+        // ★AOT-CODEGEN-025 D1：清理顺序固定为寄存器 id 升序。
+        //   HashMap 迭代顺序随 ASLR 漂移，且会让同一作用域内局部对象的析构顺序不稳定；
+        //   升序 = IR 定义顺序（≈源码声明顺序），与 PHP 观测一致且编译可复现。
+        std.mem.sort(usize, cleanup_registers.items, {}, std.sort.asc(usize));
 
         // F-133: 收集调用类结果寄存器（自有 +1 引用）。`.throw` 路径早已统一归还非 alloca
         // 死临时值，`.ret` 此前只清 alloca ⇒ 成功返回路径每调用泄漏一份调用结果。
@@ -7493,6 +7543,8 @@ pub const NativeLinker = struct {
         // 因为alloca会负责cleanup
         var stored_to_alloca = std.AutoHashMap(usize, void).init(self.allocator);
         defer stored_to_alloca.deinit();
+        self.current_stored_to_alloca = &stored_to_alloca;
+        defer self.current_stored_to_alloca = null;
 
         // 找出被store过的alloca指针（它们的值被retain过）
         var alloca_with_store = std.AutoHashMap(usize, void).init(self.allocator);
@@ -7611,48 +7663,11 @@ pub const NativeLinker = struct {
 
                         // 在return之前执行cleanup，但跳过即将返回的寄存器
                         if (cleanup_registers.items.len > 0) {
-                            try code.appendSlice(self.allocator, "\n    // Cleanup: release allocated values (except return value)\n");
-                            for (cleanup_registers.items) |reg_id| {
-                                // 跳过已经被store到alloca的寄存器
-                                if (stored_to_alloca.contains(reg_id)) continue;
-
-                                const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                                // ★F-136c（R-333）：捕获绑定槽内是 val_assign COW 克隆体，
-                                // optimized_alloca 守卫假定不成立 ⇒ 放行（槽恰持一份引用）。
-                                const is_capture_bound = if (self.current_capture_bound_slots) |cbs| cbs.contains(reg_id) else false;
-                                if (!is_return_reg and (self.shouldReleaseReg(reg_id) or is_capture_bound)) {
-                                    // 跳过引用参数的alloca（它们是undefined）
-                                    if (ref_param_alloca_map.get(reg_id)) |_| continue;
-
-                                    // 跳过指针寄存器（PHI/select合并引用参数，不拥有值）
-                                    if (ref_ptr_regs.contains(reg_id)) continue;
-
-                                    // 跳过 $this 寄存器（持有 ctx 借用引用，不可释放）
-                                    if (this_regs.contains(reg_id)) continue;
-
-                                    // 检查是否是alloca寄存器
-                                    const is_ptr = alloca_registers.contains(reg_id);
-
-                                    // 跳过已unset的寄存器（避免访问已释放内存）
-                                    if (unset_registers.contains(reg_id)) continue;
-
-                                    if (is_ptr) {
-                                        // alloca指针：只需release一次
-                                        // store指令会retain，函数结束时release一次即可平衡
-                                        {
-                                            const _f = try std.fmt.allocPrint(self.allocator, "    reg_{d}.*.release(runtime.runtime_allocator);\n", .{reg_id});
-                                            defer self.allocator.free(_f);
-                                            try code.appendSlice(self.allocator, _f);
-                                        }
-                                    } else {
-                                        {
-                                            const _f = try std.fmt.allocPrint(self.allocator, "    if (!reg_{d}.isNull()) reg_{d}.release(runtime.runtime_allocator);\n", .{ reg_id, reg_id });
-                                            defer self.allocator.free(_f);
-                                            try code.appendSlice(self.allocator, _f);
-                                        }
-                                    }
-                                }
-                            }
+                            try self.emitCleanup(code, cleanup_registers.items, ret_val, "    ", .{
+                                .skip_stored_to_alloca = true,
+                                .skip_unset = true,
+                                .allow_capture_bound = true,
+                            });
                         }
 
                         if (ret_val) |reg| {
@@ -7684,18 +7699,9 @@ pub const NativeLinker = struct {
 
                         // 清理资源（除了异常对象）
                         if (cleanup_registers.items.len > 0) {
-                            try code.appendSlice(self.allocator, "    // Cleanup before throw\n");
-                            for (cleanup_registers.items) |reg_id| {
-                                if (reg_id == ex_reg.id) continue;
-                                if (alloca_registers.contains(reg_id)) continue;
-                                if (!self.shouldReleaseReg(reg_id)) continue;
-
-                                {
-                                    const _f = try std.fmt.allocPrint(self.allocator, "    reg_{d}.release(runtime.runtime_allocator);\n", .{reg_id});
-                                    defer self.allocator.free(_f);
-                                    try code.appendSlice(self.allocator, _f);
-                                }
-                            }
+                            var cw = ListWriter{ .list = code, .allocator = self.allocator };
+                            try cw.writeAll("    // Cleanup before throw\n");
+                            try self.emitCleanupBody(cw, cleanup_registers.items, ex_reg.id, "    ", .{ .skip_alloca = true });
                         }
 
                         // F-133: setException 已 retain 一份；该路径立即返回，异常对象寄存器自身引用在此归还
@@ -7726,46 +7732,10 @@ pub const NativeLinker = struct {
                         // 其他terminator不应该出现在单基本块中
                         // 没有返回值，可以释放所有寄存器
                         if (cleanup_registers.items.len > 0) {
-                            try code.appendSlice(self.allocator, "\n    // Cleanup: release allocated values (except return value)\n");
-                            for (cleanup_registers.items) |reg_id| {
-                                // DEBUG-F136C（临时，验收后删）
-                                std.debug.print("DBG-CLEANUP reg={d} stored_to_alloca={} shouldRel={} refparam={} refptr={} this={} unset={}\n", .{ reg_id, stored_to_alloca.contains(reg_id), self.shouldReleaseReg(reg_id), ref_param_alloca_map.get(reg_id) != null, ref_ptr_regs.contains(reg_id), this_regs.contains(reg_id), unset_registers.contains(reg_id) });
-                                // 跳过已经被store到alloca的寄存器
-                                if (stored_to_alloca.contains(reg_id)) continue;
-
-                                if (!self.shouldReleaseReg(reg_id)) continue;
-
-                                // 跳过引用参数的alloca（它们是undefined）
-                                if (ref_param_alloca_map.get(reg_id)) |_| continue;
-
-                                // 跳过指针寄存器（PHI/select合并引用参数，不拥有值）
-                                if (ref_ptr_regs.contains(reg_id)) continue;
-
-                                // 跳过 $this 寄存器（持有 ctx 借用引用，不可释放）
-                                if (this_regs.contains(reg_id)) continue;
-
-                                // 检查是否是alloca寄存器
-                                const is_ptr = alloca_registers.contains(reg_id);
-
-                                // 跳过已unset的寄存器（避免访问已释放内存）
-                                if (unset_registers.contains(reg_id)) continue;
-
-                                if (is_ptr) {
-                                    // alloca指针：只需release一次
-                                    // store指令会retain，函数结束时release一次即可平衡
-                                    {
-                                        const _f = try std.fmt.allocPrint(self.allocator, "    reg_{d}.*.release(runtime.runtime_allocator);\n", .{reg_id});
-                                        defer self.allocator.free(_f);
-                                        try code.appendSlice(self.allocator, _f);
-                                    }
-                                } else {
-                                    {
-                                        const _f = try std.fmt.allocPrint(self.allocator, "    if (!reg_{d}.isNull()) reg_{d}.release(runtime.runtime_allocator);\n", .{ reg_id, reg_id });
-                                        defer self.allocator.free(_f);
-                                        try code.appendSlice(self.allocator, _f);
-                                    }
-                                }
-                            }
+                            try self.emitCleanup(code, cleanup_registers.items, null, "    ", .{
+                                .skip_stored_to_alloca = true,
+                                .skip_unset = true,
+                            });
                         }
 
                         try code.appendSlice(self.allocator, "    return runtime.Value.initNull();\n");
@@ -7775,42 +7745,10 @@ pub const NativeLinker = struct {
                 // 没有terminator，添加默认返回
                 // 没有返回值，可以释放所有寄存器
                 if (cleanup_registers.items.len > 0) {
-                    try code.appendSlice(self.allocator, "\n    // Cleanup: release allocated values\n");
-                    for (cleanup_registers.items) |reg_id| {
-                        // 跳过已经被store到alloca的寄存器
-                        if (stored_to_alloca.contains(reg_id)) continue;
-
-                        if (!self.shouldReleaseReg(reg_id)) continue;
-
-                        // 跳过引用参数的alloca（它们是undefined）
-                        if (ref_param_alloca_map.get(reg_id)) |_| continue;
-
-                        // 跳过指针寄存器（PHI/select合并引用参数，不拥有值）
-                        if (ref_ptr_regs.contains(reg_id)) continue;
-
-                        // 跳过 $this 寄存器（持有 ctx 借用引用，不可释放）
-                        if (this_regs.contains(reg_id)) continue;
-
-                        // 跳过已unset的寄存器（避免访问已释放内存）
-                        if (unset_registers.contains(reg_id)) continue;
-
-                        const is_alloca = alloca_registers.contains(reg_id);
-                        if (is_alloca) {
-                            // alloca指针：只需release一次
-                            // store指令会retain，函数结束时release一次即可平衡
-                            {
-                                const _f = try std.fmt.allocPrint(self.allocator, "    reg_{d}.*.release(runtime.runtime_allocator);\n", .{reg_id});
-                                defer self.allocator.free(_f);
-                                try code.appendSlice(self.allocator, _f);
-                            }
-                        } else {
-                            {
-                                const _f = try std.fmt.allocPrint(self.allocator, "    if (!reg_{d}.isNull()) reg_{d}.release(runtime.runtime_allocator);\n", .{ reg_id, reg_id });
-                                defer self.allocator.free(_f);
-                                try code.appendSlice(self.allocator, _f);
-                            }
-                        }
-                    }
+                    try self.emitCleanup(code, cleanup_registers.items, null, "    ", .{
+                        .skip_stored_to_alloca = true,
+                        .skip_unset = true,
+                    });
                 }
 
                 try code.appendSlice(self.allocator, "    return runtime.Value.initNull();\n");
@@ -7903,23 +7841,9 @@ pub const NativeLinker = struct {
                         // 检查函数返回类型
                         const func_has_return_value = self.func_return_types.get(func.name) orelse false;
 
-                        // Cleanup before return
+                        // Cleanup before return（统一发射点，仅此处一次）
                         if (cleanup_regs.len > 0) {
-                            try code.appendSlice(self.allocator, "        // Cleanup\n");
-                            for (cleanup_regs) |reg_id| {
-                                const is_return_reg = reg.id == reg_id;
-                                if (!is_return_reg and self.shouldReleaseReg(reg_id)) {
-                                    const suffix = if (alloca_regs.contains(reg_id)) ".*" else "";
-                                    try code.appendSlice(self.allocator, "        reg_");
-                                    {
-                                        const _f = try std.fmt.allocPrint(self.allocator, "{d}", .{reg_id});
-                                        defer self.allocator.free(_f);
-                                        try code.appendSlice(self.allocator, _f);
-                                    }
-                                    try code.appendSlice(self.allocator, suffix);
-                                    try code.appendSlice(self.allocator, ".release(runtime.runtime_allocator);\n");
-                                }
-                            }
+                            try self.emitCleanup(code, cleanup_regs, reg, "        ", .{});
                         }
 
                         // ★R-335：`return $this` 借用引用 retain（本直写臂绕过了 writeReturnStmt 收口，须自补）
@@ -7928,25 +7852,6 @@ pub const NativeLinker = struct {
                         if (func_has_return_value) {
                             // 函数返回runtime.Value，需要检查寄存器类型
                             // Use cached type from all_registers to ensure consistency
-
-                            // Cleanup before return
-                            if (cleanup_regs.len > 0) {
-                                try code.appendSlice(self.allocator, "        // Cleanup\n");
-                                for (cleanup_regs) |reg_id| {
-                                    const is_return_reg = reg.id == reg_id;
-                                    if (!is_return_reg and self.shouldReleaseReg(reg_id)) {
-                                        const suffix = if (alloca_regs.contains(reg_id)) ".*" else "";
-                                        try code.appendSlice(self.allocator, "        reg_");
-                                        {
-                                            const _f = try std.fmt.allocPrint(self.allocator, "{d}", .{reg_id});
-                                            defer self.allocator.free(_f);
-                                            try code.appendSlice(self.allocator, _f);
-                                        }
-                                        try code.appendSlice(self.allocator, suffix);
-                                        try code.appendSlice(self.allocator, ".release(runtime.runtime_allocator);\n");
-                                    }
-                                }
-                            }
 
                             const real_type = self.current_reg_types.?.get(reg.id) orelse reg.type_;
                             const reg_type_tag = @as(std.meta.Tag(IR.Type), real_type);
@@ -7986,24 +7891,6 @@ pub const NativeLinker = struct {
                             }
                         } else {
                             // 函数返回void或其他类型，直接返回
-                            // Cleanup before return
-                            if (cleanup_regs.len > 0) {
-                                try code.appendSlice(self.allocator, "        // Cleanup\n");
-                                for (cleanup_regs) |reg_id| {
-                                    const is_return_reg = reg.id == reg_id;
-                                    if (!is_return_reg and self.shouldReleaseReg(reg_id)) {
-                                        const suffix = if (alloca_regs.contains(reg_id)) ".*" else "";
-                                        try code.appendSlice(self.allocator, "        reg_");
-                                        {
-                                            const _f = try std.fmt.allocPrint(self.allocator, "{d}", .{reg_id});
-                                            defer self.allocator.free(_f);
-                                            try code.appendSlice(self.allocator, _f);
-                                        }
-                                        try code.appendSlice(self.allocator, suffix);
-                                        try code.appendSlice(self.allocator, ".release(runtime.runtime_allocator);\n");
-                                    }
-                                }
-                            }
                             try code.appendSlice(self.allocator, "        return reg_");
                             {
                                 const _f = try std.fmt.allocPrint(self.allocator, "{d}", .{reg.id});
@@ -8015,19 +7902,7 @@ pub const NativeLinker = struct {
                     } else {
                         // Cleanup before return
                         if (cleanup_regs.len > 0) {
-                            try code.appendSlice(self.allocator, "        // Cleanup\n");
-                            for (cleanup_regs) |reg_id| {
-                                const suffix = if (alloca_regs.contains(reg_id)) ".*" else "";
-                                if (!self.shouldReleaseReg(reg_id)) continue;
-                                try code.appendSlice(self.allocator, "        reg_");
-                                {
-                                    const _f = try std.fmt.allocPrint(self.allocator, "{d}", .{reg_id});
-                                    defer self.allocator.free(_f);
-                                    try code.appendSlice(self.allocator, _f);
-                                }
-                                try code.appendSlice(self.allocator, suffix);
-                                try code.appendSlice(self.allocator, ".release(runtime.runtime_allocator);\n");
-                            }
+                            try self.emitCleanup(code, cleanup_regs, null, "        ", .{});
                         }
                         try code.appendSlice(self.allocator, "        return;\n");
                     }
@@ -8103,21 +7978,7 @@ pub const NativeLinker = struct {
 
                             // Cleanup before return
                             if (cleanup_regs.len > 0) {
-                                try code.appendSlice(self.allocator, "        // Cleanup\n");
-                                for (cleanup_regs) |reg_id| {
-                                    const is_return_reg = reg.id == reg_id;
-                                    if (!is_return_reg and self.shouldReleaseReg(reg_id)) {
-                                        const suffix = if (alloca_regs.contains(reg_id)) ".*" else "";
-                                        try code.appendSlice(self.allocator, "        reg_");
-                                        {
-                                            const _f = try std.fmt.allocPrint(self.allocator, "{d}", .{reg_id});
-                                            defer self.allocator.free(_f);
-                                            try code.appendSlice(self.allocator, _f);
-                                        }
-                                        try code.appendSlice(self.allocator, suffix);
-                                        try code.appendSlice(self.allocator, ".release(runtime.runtime_allocator);\n");
-                                    }
-                                }
+                                try self.emitCleanup(code, cleanup_regs, reg, "        ", .{});
                             }
 
                             // ★R-335：`return $this` 借用引用 retain（本直写臂绕过了 writeReturnStmt 收口，须自补）
@@ -8174,19 +8035,7 @@ pub const NativeLinker = struct {
                         } else {
                             // Cleanup before return
                             if (cleanup_regs.len > 0) {
-                                try code.appendSlice(self.allocator, "        // Cleanup\n");
-                                for (cleanup_regs) |reg_id| {
-                                    if (!self.shouldReleaseReg(reg_id)) continue;
-                                    const suffix = if (alloca_regs.contains(reg_id)) ".*" else "";
-                                    try code.appendSlice(self.allocator, "        reg_");
-                                    {
-                                        const _f = try std.fmt.allocPrint(self.allocator, "{d}", .{reg_id});
-                                        defer self.allocator.free(_f);
-                                        try code.appendSlice(self.allocator, _f);
-                                    }
-                                    try code.appendSlice(self.allocator, suffix);
-                                    try code.appendSlice(self.allocator, ".release(runtime.runtime_allocator);\n");
-                                }
+                                try self.emitCleanup(code, cleanup_regs, null, "        ", .{});
                             }
                             try code.appendSlice(self.allocator, "        return;\n");
                         }
@@ -9643,13 +9492,7 @@ pub const NativeLinker = struct {
                             switch (nt) {
                                 .ret => |ret_val| {
                                     if (cleanup_regs.len > 0) {
-                                        try writer.print("{s}    // Cleanup\n", .{then_indent});
-                                        for (cleanup_regs) |reg_id| {
-                                            const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                                            if (is_return_reg) continue;
-                                            if (self.isRefParamAlloca(reg_id)) continue;
-                                            if (self.isAllocaReg(reg_id)) try writer.print("{s}    reg_{d}.*.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id }) else try writer.print("{s}    reg_{d}.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id });
-                                        }
+                                        try self.emitCleanup(writer.list, cleanup_regs, ret_val, then_indent, .{ .pad = 4 });
                                     }
                                     if (ret_val) |reg| {
                                         const is_alloca = self.isAllocaReg(reg.id);
@@ -10277,12 +10120,7 @@ pub const NativeLinker = struct {
                                 switch (eb_term) {
                                     .ret => |ret_val| {
                                         if (cleanup_regs.len > 0) {
-                                            for (cleanup_regs) |reg_id| {
-                                                const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                                                if (is_return_reg) continue;
-                                                if (self.isRefParamAlloca(reg_id)) continue;
-                                                if (self.isAllocaReg(reg_id)) try writer.print("{s}reg_{d}.*.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id }) else try writer.print("{s}reg_{d}.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id });
-                                            }
+                                            try self.emitCleanup(writer.list, cleanup_regs, ret_val, then_indent, .{});
                                         }
                                         if (ret_val) |reg| {
                                             const is_alloca = self.isAllocaReg(reg.id);
@@ -10481,13 +10319,7 @@ pub const NativeLinker = struct {
                         }
                         // 生成 cleanup
                         if (cleanup_regs.len > 0) {
-                            try writer.writeAll(indent);
-                            try writer.writeAll("// Cleanup: release all allocated values\n");
-                            for (cleanup_regs) |reg_id| {
-                                const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                                if (is_return_reg) continue;
-                                if (self.isRefParamAlloca(reg_id)) continue; if (self.isAllocaReg(reg_id)) try writer.print("{s}reg_{d}.*.release(runtime.runtime_allocator);\n", .{ indent, reg_id }) else try writer.print("{s}reg_{d}.release(runtime.runtime_allocator);\n", .{ indent, reg_id });
-                            }
+                            try self.emitCleanup(writer.list, cleanup_regs, ret_val, indent, .{});
                         }
                         if (ret_val) |reg| {
                             const is_alloca = self.isAllocaReg(reg.id);
@@ -11044,12 +10876,7 @@ pub const NativeLinker = struct {
                                         },
                                         .ret => |ret_val| {
                                             if (cleanup_regs.len > 0) {
-                                                try writer.print("{s}    // Cleanup\n", .{body_indent});
-                                                for (cleanup_regs) |reg_id| {
-                                                    const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                                                    if (is_return_reg) continue;
-                                                    if (self.isRefParamAlloca(reg_id)) continue; if (self.isAllocaReg(reg_id)) try writer.print("{s}    reg_{d}.*.release(runtime.runtime_allocator);\n", .{ body_indent, reg_id }) else try writer.print("{s}    reg_{d}.release(runtime.runtime_allocator);\n", .{ body_indent, reg_id });
-                                                }
+                                                try self.emitCleanup(writer.list, cleanup_regs, ret_val, body_indent, .{ .pad = 4 });
                                             }
                                             if (ret_val) |reg| {
                                                 const is_alloca = self.isAllocaReg(reg.id);
@@ -12020,12 +11847,7 @@ pub const NativeLinker = struct {
                                         },
                                         .ret => |ret_val| {
                                             if (cleanup_regs.len > 0) {
-                                                try writer.print("{s}    // Cleanup\n", .{body_indent});
-                                                for (cleanup_regs) |reg_id| {
-                                                    const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                                                    if (is_return_reg) continue;
-                                                    if (self.isRefParamAlloca(reg_id)) continue; if (self.isAllocaReg(reg_id)) try writer.print("{s}    reg_{d}.*.release(runtime.runtime_allocator);\n", .{ body_indent, reg_id }) else try writer.print("{s}    reg_{d}.release(runtime.runtime_allocator);\n", .{ body_indent, reg_id });
-                                                }
+                                                try self.emitCleanup(writer.list, cleanup_regs, ret_val, body_indent, .{ .pad = 4 });
                                             }
                                             if (ret_val) |reg| {
                                                 const is_alloca = self.isAllocaReg(reg.id);
@@ -12955,12 +12777,7 @@ pub const NativeLinker = struct {
                                         },
                                         .ret => |ret_val| {
                                             if (cleanup_regs.len > 0) {
-                                                try writer.print("{s}// Cleanup\n", .{indent});
-                                                for (cleanup_regs) |reg_id| {
-                                                    const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                                                    if (is_return_reg) continue;
-                                                    if (self.isRefParamAlloca(reg_id)) continue; if (self.isAllocaReg(reg_id)) try writer.print("{s}reg_{d}.*.release(runtime.runtime_allocator);\n", .{ indent, reg_id }) else try writer.print("{s}reg_{d}.release(runtime.runtime_allocator);\n", .{ indent, reg_id });
-                                                }
+                                                try self.emitCleanup(writer.list, cleanup_regs, ret_val, indent, .{});
                                             }
                                             if (ret_val) |reg| {
                                                 const is_alloca = self.isAllocaReg(reg.id);
@@ -12984,6 +12801,19 @@ pub const NativeLinker = struct {
                             try writer.writeAll(indent);
                             try self.generateInstructionTracked(writer.list, inst, block, q4_iidx_12262);
                         }
+                    },
+                    .throw => |ex_reg| {
+                        // ★AOT-CODEGEN-025 D3：结构化控制流尾块的 throw 曾落入下方 else 分支
+                        //   ——只发块内指令、不发 setException ⇒ 外层 hasException() 恒假、
+                        //   catch 被跳过（异常静默丢失），且该块 cleanup 被绕过。
+                        //   与 .ret 同口径：本路径终止，统一走 writeThrowTerminator
+                        //   （setException + 清理 + return error.RuntimeError）后停止行走。
+                        for (block.instructions.items, 0..) |inst, q4_iidx_12262_throw| {
+                            try writer.writeAll(indent);
+                            try self.generateInstructionTracked(writer.list, inst, block, q4_iidx_12262_throw);
+                        }
+                        try self.writeThrowTerminator(writer, ex_reg, cleanup_regs, indent);
+                        return;
                     },
                     else => {
                         // 生成块内指令
@@ -13655,12 +13485,7 @@ pub const NativeLinker = struct {
                 },
                 .ret => |ret_val| {
                     if (cleanup_regs.len > 0) {
-                        try writer.print("{s}    // Cleanup\n", .{indent});
-                        for (cleanup_regs) |reg_id| {
-                            const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                            if (is_return_reg) continue;
-                            if (self.isRefParamAlloca(reg_id)) continue; if (self.isAllocaReg(reg_id)) try writer.print("{s}    reg_{d}.*.release(runtime.runtime_allocator);\n", .{ indent, reg_id }) else try writer.print("{s}    reg_{d}.release(runtime.runtime_allocator);\n", .{ indent, reg_id });
-                        }
+                        try self.emitCleanup(writer.list, cleanup_regs, ret_val, indent, .{ .pad = 4 });
                     }
                     if (ret_val) |reg| {
                         const is_alloca = self.isAllocaReg(reg.id);
@@ -13787,12 +13612,7 @@ pub const NativeLinker = struct {
                                 switch (tt) {
                                     .ret => |ret_val| {
                                         if (cleanup_regs.len > 0) {
-                                            try writer.print("{s}    // Cleanup\n", .{then_indent});
-                                            for (cleanup_regs) |reg_id| {
-                                                const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                                                if (is_return_reg) continue;
-                                                if (self.isRefParamAlloca(reg_id)) continue; if (self.isAllocaReg(reg_id)) try writer.print("{s}    reg_{d}.*.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id }) else try writer.print("{s}    reg_{d}.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id });
-                                            }
+                                            try self.emitCleanup(writer.list, cleanup_regs, ret_val, then_indent, .{ .pad = 4 });
                                         }
                                         if (ret_val) |reg| {
                                             const is_alloca = self.isAllocaReg(reg.id);
@@ -14380,12 +14200,7 @@ pub const NativeLinker = struct {
                                     switch (tt) {
                                         .ret => |ret_val| {
                                             if (cleanup_regs.len > 0) {
-                                                try writer.print("{s}    // Cleanup\n", .{then_indent});
-                                                for (cleanup_regs) |reg_id| {
-                                                    const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                                                    if (is_return_reg) continue;
-                                                    if (self.isRefParamAlloca(reg_id)) continue; if (self.isAllocaReg(reg_id)) try writer.print("{s}    reg_{d}.*.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id }) else try writer.print("{s}    reg_{d}.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id });
-                                                }
+                                                try self.emitCleanup(writer.list, cleanup_regs, ret_val, then_indent, .{ .pad = 4 });
                                             }
                                             if (ret_val) |reg| {
                                                 const is_alloca = self.isAllocaReg(reg.id);
@@ -14769,12 +14584,7 @@ pub const NativeLinker = struct {
                                     switch (tt) {
                                         .ret => |ret_val| {
                                             if (cleanup_regs.len > 0) {
-                                                try writer.print("{s}    // Cleanup\n", .{then_indent});
-                                                for (cleanup_regs) |reg_id| {
-                                                    const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                                                    if (is_return_reg) continue;
-                                                    if (self.isRefParamAlloca(reg_id)) continue; if (self.isAllocaReg(reg_id)) try writer.print("{s}    reg_{d}.*.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id }) else try writer.print("{s}    reg_{d}.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id });
-                                                }
+                                                try self.emitCleanup(writer.list, cleanup_regs, ret_val, then_indent, .{ .pad = 4 });
                                             }
                                             if (ret_val) |reg| {
                                                 const is_alloca = self.isAllocaReg(reg.id);
@@ -15378,12 +15188,7 @@ pub const NativeLinker = struct {
                 switch (term) {
                     .ret => |ret_val| {
                         if (cleanup_regs.len > 0) {
-                            try writer.print("{s}// Cleanup: release all allocated values\n", .{indent});
-                            for (cleanup_regs) |reg_id| {
-                                const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                                if (is_return_reg) continue;
-                                if (self.isRefParamAlloca(reg_id)) continue; if (self.isAllocaReg(reg_id)) try writer.print("{s}reg_{d}.*.release(runtime.runtime_allocator);\n", .{ indent, reg_id }) else try writer.print("{s}reg_{d}.release(runtime.runtime_allocator);\n", .{ indent, reg_id });
-                            }
+                            try self.emitCleanup(writer.list, cleanup_regs, ret_val, indent, .{});
                         }
                         if (ret_val) |reg| {
                             const is_alloca = self.isAllocaReg(reg.id);
@@ -15393,6 +15198,11 @@ pub const NativeLinker = struct {
                             self.return_generated = true;
                             if (self.current_loop_label != null and !self.in_cond_br_branch) self.loop_body_return_generated = true;
                         }
+                    },
+                    .throw => |ex_reg| {
+                        // ★AOT-CODEGEN-025 D3：foreach 出口块以 throw 终止时曾落 else 静默丢弃
+                        //   （只发块内指令、不发 setException）⇒ 外层 catch 永远不执行。
+                        try self.writeThrowTerminator(writer, ex_reg, cleanup_regs, indent);
                     },
                     else => {},
                 }
@@ -15405,12 +15215,7 @@ pub const NativeLinker = struct {
             switch (term) {
                 .ret => |ret_val| {
                     if (cleanup_regs.len > 0) {
-                        try writer.print("{s}// Cleanup: release all allocated values\n", .{indent});
-                        for (cleanup_regs) |reg_id| {
-                            const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                            if (is_return_reg) continue;
-                            if (self.isRefParamAlloca(reg_id)) continue; if (self.isAllocaReg(reg_id)) try writer.print("{s}reg_{d}.*.release(runtime.runtime_allocator);\n", .{ indent, reg_id }) else try writer.print("{s}reg_{d}.release(runtime.runtime_allocator);\n", .{ indent, reg_id });
-                        }
+                        try self.emitCleanup(writer.list, cleanup_regs, ret_val, indent, .{});
                     }
                     if (ret_val) |reg| {
                         const is_alloca = self.isAllocaReg(reg.id);
@@ -15481,6 +15286,10 @@ pub const NativeLinker = struct {
                         try writer.print("{s}    break :{s};\n", .{ oi, outer_lbl });
                         try writer.print("{s}}}\n", .{indent});
                     }
+                },
+                .throw => |ex_reg| {
+                    // ★AOT-CODEGEN-025 D3：cleanup 块以 throw 终止（无 exit 块形态）同样补齐。
+                    try self.writeThrowTerminator(writer, ex_reg, cleanup_regs, indent);
                 },
                 else => {},
             }
@@ -15672,12 +15481,7 @@ pub const NativeLinker = struct {
                     switch (tt) {
                         .ret => |ret_val| {
                             if (cleanup_regs.len > 0) {
-                                try writer.print("{s}    // Cleanup\n", .{then_indent});
-                                for (cleanup_regs) |reg_id| {
-                                    const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                                    if (is_return_reg) continue;
-                                    if (self.isRefParamAlloca(reg_id)) continue; if (self.isAllocaReg(reg_id)) try writer.print("{s}    reg_{d}.*.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id }) else try writer.print("{s}    reg_{d}.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id });
-                                }
+                                try self.emitCleanup(writer.list, cleanup_regs, ret_val, then_indent, .{ .pad = 4 });
                             }
                             if (ret_val) |reg| {
                                 const is_alloca = self.isAllocaReg(reg.id);
@@ -15762,12 +15566,7 @@ pub const NativeLinker = struct {
                         switch (tt) {
                             .ret => |ret_val| {
                                 if (cleanup_regs.len > 0) {
-                                    try writer.print("{s}    // Cleanup\n", .{then_indent});
-                                    for (cleanup_regs) |reg_id| {
-                                        const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                                        if (is_return_reg) continue;
-                                        if (self.isRefParamAlloca(reg_id)) continue; if (self.isAllocaReg(reg_id)) try writer.print("{s}    reg_{d}.*.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id }) else try writer.print("{s}    reg_{d}.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id });
-                                    }
+                                    try self.emitCleanup(writer.list, cleanup_regs, ret_val, then_indent, .{ .pad = 4 });
                                 }
                                 if (ret_val) |reg| {
                                     const is_alloca = self.isAllocaReg(reg.id);
@@ -16366,12 +16165,7 @@ pub const NativeLinker = struct {
                 },
                 .ret => |ret_val| {
                     if (cleanup_regs.len > 0) {
-                        try writer.print("{s}    // Cleanup\n", .{body_indent});
-                        for (cleanup_regs) |reg_id| {
-                            const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                            if (is_return_reg) continue;
-                            if (self.isRefParamAlloca(reg_id)) continue; if (self.isAllocaReg(reg_id)) try writer.print("{s}    reg_{d}.*.release(runtime.runtime_allocator);\n", .{ body_indent, reg_id }) else try writer.print("{s}    reg_{d}.release(runtime.runtime_allocator);\n", .{ body_indent, reg_id });
-                        }
+                        try self.emitCleanup(writer.list, cleanup_regs, ret_val, body_indent, .{ .pad = 4 });
                     }
                     if (ret_val) |reg| {
                         const is_alloca = self.isAllocaReg(reg.id);
@@ -16535,12 +16329,7 @@ pub const NativeLinker = struct {
                                 switch (tt) {
                                     .ret => |ret_val| {
                                         if (cleanup_regs.len > 0) {
-                                            try writer.print("{s}    // Cleanup\n", .{then_indent});
-                                            for (cleanup_regs) |reg_id| {
-                                                const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                                                if (is_return_reg) continue;
-                                                if (self.isRefParamAlloca(reg_id)) continue; if (self.isAllocaReg(reg_id)) try writer.print("{s}    reg_{d}.*.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id }) else try writer.print("{s}    reg_{d}.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id });
-                                            }
+                                            try self.emitCleanup(writer.list, cleanup_regs, ret_val, then_indent, .{ .pad = 4 });
                                         }
                                         if (ret_val) |reg| {
                                             const is_alloca = self.isAllocaReg(reg.id);
@@ -17069,12 +16858,7 @@ pub const NativeLinker = struct {
                                     switch (tt) {
                                         .ret => |ret_val| {
                                             if (cleanup_regs.len > 0) {
-                                                try writer.print("{s}    // Cleanup\n", .{then_indent});
-                                                for (cleanup_regs) |reg_id| {
-                                                    const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                                                    if (is_return_reg) continue;
-                                                    if (self.isRefParamAlloca(reg_id)) continue; if (self.isAllocaReg(reg_id)) try writer.print("{s}    reg_{d}.*.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id }) else try writer.print("{s}    reg_{d}.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id });
-                                                }
+                                                try self.emitCleanup(writer.list, cleanup_regs, ret_val, then_indent, .{ .pad = 4 });
                                             }
                                             if (ret_val) |reg| {
                                                 const is_alloca = self.isAllocaReg(reg.id);
@@ -17397,12 +17181,7 @@ pub const NativeLinker = struct {
                                     switch (tt) {
                                         .ret => |ret_val| {
                                             if (cleanup_regs.len > 0) {
-                                                try writer.print("{s}    // Cleanup\n", .{then_indent});
-                                                for (cleanup_regs) |reg_id| {
-                                                    const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                                                    if (is_return_reg) continue;
-                                                    if (self.isRefParamAlloca(reg_id)) continue; if (self.isAllocaReg(reg_id)) try writer.print("{s}    reg_{d}.*.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id }) else try writer.print("{s}    reg_{d}.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id });
-                                                }
+                                                try self.emitCleanup(writer.list, cleanup_regs, ret_val, then_indent, .{ .pad = 4 });
                                             }
                                             if (ret_val) |reg| {
                                                 const is_alloca = self.isAllocaReg(reg.id);
@@ -18057,6 +17836,10 @@ pub const NativeLinker = struct {
                         }
                     }
                 },
+                .throw => |ex_reg| {
+                    // ★AOT-CODEGEN-025 D3：for 出口块的 throw 终止符曾落 else 静默丢弃。
+                    try self.writeThrowTerminator(writer, ex_reg, cleanup_regs, indent);
+                },
                 else => {},
             }
         }
@@ -18394,12 +18177,7 @@ pub const NativeLinker = struct {
                 },
                 .ret => |ret_val| {
                     if (cleanup_regs.len > 0) {
-                        try writer.print("{s}    // Cleanup\n", .{body_indent});
-                        for (cleanup_regs) |reg_id| {
-                            const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                            if (is_return_reg) continue;
-                            if (self.isRefParamAlloca(reg_id)) continue; if (self.isAllocaReg(reg_id)) try writer.print("{s}    reg_{d}.*.release(runtime.runtime_allocator);\n", .{ body_indent, reg_id }) else try writer.print("{s}    reg_{d}.release(runtime.runtime_allocator);\n", .{ body_indent, reg_id });
-                        }
+                        try self.emitCleanup(writer.list, cleanup_regs, ret_val, body_indent, .{ .pad = 4 });
                     }
                     if (ret_val) |reg| {
                         const is_alloca = self.isAllocaReg(reg.id);
@@ -18609,12 +18387,7 @@ pub const NativeLinker = struct {
                                 switch (tt) {
                                     .ret => |ret_val| {
                                         if (cleanup_regs.len > 0) {
-                                            try writer.print("{s}    // Cleanup\n", .{then_indent});
-                                            for (cleanup_regs) |reg_id| {
-                                                const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                                                if (is_return_reg) continue;
-                                                if (self.isRefParamAlloca(reg_id)) continue; if (self.isAllocaReg(reg_id)) try writer.print("{s}    reg_{d}.*.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id }) else try writer.print("{s}    reg_{d}.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id });
-                                            }
+                                            try self.emitCleanup(writer.list, cleanup_regs, ret_val, then_indent, .{ .pad = 4 });
                                         }
                                         if (ret_val) |reg| {
                                             const is_alloca = self.isAllocaReg(reg.id);
@@ -19073,12 +18846,7 @@ pub const NativeLinker = struct {
                                     switch (tt) {
                                         .ret => |ret_val| {
                                             if (cleanup_regs.len > 0) {
-                                                try writer.print("{s}    // Cleanup\n", .{then_indent});
-                                                for (cleanup_regs) |reg_id| {
-                                                    const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                                                    if (is_return_reg) continue;
-                                                    if (self.isRefParamAlloca(reg_id)) continue; if (self.isAllocaReg(reg_id)) try writer.print("{s}    reg_{d}.*.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id }) else try writer.print("{s}    reg_{d}.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id });
-                                                }
+                                                try self.emitCleanup(writer.list, cleanup_regs, ret_val, then_indent, .{ .pad = 4 });
                                             }
                                             if (ret_val) |reg| {
                                                 const is_alloca = self.isAllocaReg(reg.id);
@@ -19457,12 +19225,7 @@ pub const NativeLinker = struct {
                                     switch (tt) {
                                         .ret => |ret_val| {
                                             if (cleanup_regs.len > 0) {
-                                                try writer.print("{s}    // Cleanup\n", .{then_indent});
-                                                for (cleanup_regs) |reg_id| {
-                                                    const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                                                    if (is_return_reg) continue;
-                                                    if (self.isRefParamAlloca(reg_id)) continue; if (self.isAllocaReg(reg_id)) try writer.print("{s}    reg_{d}.*.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id }) else try writer.print("{s}    reg_{d}.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id });
-                                                }
+                                                try self.emitCleanup(writer.list, cleanup_regs, ret_val, then_indent, .{ .pad = 4 });
                                             }
                                             if (ret_val) |reg| {
                                                 const is_alloca = self.isAllocaReg(reg.id);
@@ -19721,13 +19484,7 @@ pub const NativeLinker = struct {
                                                                 },
                                                                 .ret => |ret_val| {
                                                                     if (cleanup_regs.len > 0) {
-                                                                        try writer.print("{s}    // Cleanup\n", .{nested_indent});
-                                                                        for (cleanup_regs) |reg_id| {
-                                                                            const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                                                                            if (is_return_reg) continue;
-                                                                            if (self.isRefParamAlloca(reg_id)) continue;
-                                                                            if (self.isAllocaReg(reg_id)) try writer.print("{s}    reg_{d}.*.release(runtime.runtime_allocator);\n", .{ nested_indent, reg_id }) else try writer.print("{s}    reg_{d}.release(runtime.runtime_allocator);\n", .{ nested_indent, reg_id });
-                                                                        }
+                                                                        try self.emitCleanup(writer.list, cleanup_regs, ret_val, nested_indent, .{ .pad = 4 });
                                                                     }
                                                                     if (ret_val) |reg| {
                                                                         const is_alloca = self.isAllocaReg(reg.id);
@@ -20231,6 +19988,10 @@ pub const NativeLinker = struct {
                     self.return_generated = self.return_generated or saved_rg;
                     if (!self.break_generated) self.break_generated = saved_br;
                 },
+                .throw => |ex_reg| {
+                    // ★AOT-CODEGEN-025 D3：while 出口块的 throw 终止符曾落 else 静默丢弃。
+                    try self.writeThrowTerminator(writer, ex_reg, cleanup_regs, indent);
+                },
                 else => {},
             }
         }
@@ -20589,12 +20350,7 @@ pub const NativeLinker = struct {
                 },
                 .ret => |ret_val| {
                     if (cleanup_regs.len > 0) {
-                        try writer.print("{s}    // Cleanup\n", .{then_indent});
-                        for (cleanup_regs) |reg_id| {
-                            const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                            if (is_return_reg) continue;
-                            if (self.isRefParamAlloca(reg_id)) continue; if (self.isAllocaReg(reg_id)) try writer.print("{s}    reg_{d}.*.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id }) else try writer.print("{s}    reg_{d}.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id });
-                        }
+                        try self.emitCleanup(writer.list, cleanup_regs, ret_val, then_indent, .{ .pad = 4 });
                     }
                     if (ret_val) |reg| {
                         const is_alloca = self.isAllocaReg(reg.id);
@@ -20656,13 +20412,7 @@ pub const NativeLinker = struct {
                                 switch (nt) {
                                     .ret => |ret_val| {
                                         if (cleanup_regs.len > 0) {
-                                            try writer.print("{s}    // Cleanup\n", .{nested_indent});
-                                            for (cleanup_regs) |reg_id| {
-                                                const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                                                if (is_return_reg) continue;
-                                                if (self.isRefParamAlloca(reg_id)) continue;
-                                                if (self.isAllocaReg(reg_id)) try writer.print("{s}    reg_{d}.*.release(runtime.runtime_allocator);\n", .{ nested_indent, reg_id }) else try writer.print("{s}    reg_{d}.release(runtime.runtime_allocator);\n", .{ nested_indent, reg_id });
-                                            }
+                                            try self.emitCleanup(writer.list, cleanup_regs, ret_val, nested_indent, .{ .pad = 4 });
                                         }
                                         if (ret_val) |reg| {
                                             const is_alloca = self.isAllocaReg(reg.id);
@@ -20757,13 +20507,7 @@ pub const NativeLinker = struct {
                                         switch (net) {
                                             .ret => |ret_val| {
                                                 if (cleanup_regs.len > 0) {
-                                                    try writer.print("{s}    // Cleanup\n", .{nested_indent});
-                                                    for (cleanup_regs) |reg_id| {
-                                                        const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                                                        if (is_return_reg) continue;
-                                                        if (self.isRefParamAlloca(reg_id)) continue;
-                                                        if (self.isAllocaReg(reg_id)) try writer.print("{s}    reg_{d}.*.release(runtime.runtime_allocator);\n", .{ nested_indent, reg_id }) else try writer.print("{s}    reg_{d}.release(runtime.runtime_allocator);\n", .{ nested_indent, reg_id });
-                                                    }
+                                                    try self.emitCleanup(writer.list, cleanup_regs, ret_val, nested_indent, .{ .pad = 4 });
                                                 }
                                                 if (ret_val) |reg| {
                                                     const is_alloca = self.isAllocaReg(reg.id);
@@ -21040,12 +20784,7 @@ pub const NativeLinker = struct {
                     },
                     .ret => |ret_val| {
                         if (cleanup_regs.len > 0) {
-                            try writer.print("{s}    // Cleanup\n", .{then_indent});
-                            for (cleanup_regs) |reg_id| {
-                                const is_return_reg = if (ret_val) |reg| reg.id == reg_id else false;
-                                if (is_return_reg) continue;
-                                if (self.isRefParamAlloca(reg_id)) continue; if (self.isAllocaReg(reg_id)) try writer.print("{s}    reg_{d}.*.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id }) else try writer.print("{s}    reg_{d}.release(runtime.runtime_allocator);\n", .{ then_indent, reg_id });
-                            }
+                            try self.emitCleanup(writer.list, cleanup_regs, ret_val, then_indent, .{ .pad = 4 });
                         }
                         if (ret_val) |reg| {
                             const is_alloca = self.isAllocaReg(reg.id);
@@ -21318,6 +21057,10 @@ pub const NativeLinker = struct {
                         self.return_generated = true;
                         if (self.current_loop_label != null and !self.in_cond_br_branch) self.loop_body_return_generated = true;
                     }
+                },
+                .throw => |ex_reg| {
+                    // ★AOT-CODEGEN-025 D3：do-while 出口块的 throw 终止符曾落 else 静默丢弃。
+                    try self.writeThrowTerminator(writer, ex_reg, cleanup_regs, indent);
                 },
                 else => {},
             }
@@ -21653,16 +21396,7 @@ pub const NativeLinker = struct {
                     try writer.print("                prev_block = current_block;\n                current_block = {d};\n", .{block_idx + 1});
                 } else {
                     if (cleanup_regs.len > 0) {
-                        try code.appendSlice(self.allocator, "                // Cleanup\n");
-                        for (cleanup_regs) |reg_id| {
-                            const suffix = if (alloca_regs.contains(reg_id)) ".*" else "";
-                            if (!self.shouldReleaseReg(reg_id)) continue;
-                            // 跳过 $this 寄存器（持有 ctx 借用引用，不可释放）
-                            if (self.current_this_regs) |tr| {
-                                if (tr.contains(reg_id)) continue;
-                            }
-                            try writer.print("                reg_{d}{s}.release(runtime.runtime_allocator);\n", .{ reg_id, suffix });
-                        }
+                        try self.emitCleanup(code, cleanup_regs, null, "                ", .{});
                     }
                     try code.appendSlice(self.allocator, "                return runtime.Value.initNull();\n");
                 }
@@ -23721,6 +23455,12 @@ pub const NativeLinker = struct {
             if (!self.shouldReleaseReg(reg_id)) continue;
             if (!self.regMayHeap(reg_id)) continue;
 
+            // ★AOT-CODEGEN-025 D1：PHP 变量持有的值不得按临时量提前归还
+            //   （mem2reg 后变量无 home 槽；PHP 语义：活到作用域退出/覆盖写）
+            if (self.current_var_owned_regs) |vor| {
+                if (vor.contains(@intCast(reg_id))) continue;
+            }
+
             // 检查是否在指令后死亡（不在 inst_live_out 中）
             if (!liveness.isLiveAfter(block_idx, inst_idx, reg_id)) {
                 // 双重保护：检查是否在块出口活跃（防止 liveness 分析 bug 导致误释放）
@@ -23772,6 +23512,10 @@ pub const NativeLinker = struct {
                 // 此点之后仍活跃（含块出口）⇒ 不得释放
                 if (liveness.isLiveAfter(bidx, iidx, reg_id)) continue;
                 if (liveness.isLiveAtBlockExit(bidx, reg_id)) continue;
+                // ★AOT-CODEGEN-025 D1：PHP 变量持有的值不得按临时量提前归还
+                if (self.current_var_owned_regs) |vor| {
+                    if (vor.contains(@intCast(reg_id))) continue;
+                }
                 // ★F-136c（R-333）：捕获绑定槽放行（槽内 COW 克隆体须归还）
                 const cb_rel = if (self.current_capture_bound_slots) |cbs| cbs.contains(reg_id) else false;
                 if (!self.shouldReleaseReg(reg_id) and !cb_rel) continue;
@@ -29871,10 +29615,7 @@ pub const NativeLinker = struct {
                 } else {
                     // 最后一个块，执行cleanup并返回
                     if (cleanup_regs.len > 0) {
-                        try writer.writeAll("                // Cleanup: release all allocated values\n");
-                        for (cleanup_regs) |reg_id| {
-                            try writer.print("                reg_{d}.release(runtime.runtime_allocator);\n", .{reg_id});
-                        }
+                        try self.emitCleanup(writer.list, cleanup_regs, null, "                ", .{});
                     }
                     try writer.writeAll("                return runtime.Value.initNull();\n");
                 }
@@ -37014,18 +36755,7 @@ pub const NativeLinker = struct {
             .ret => |maybe_reg| {
                 // 在return之前执行cleanup
                 if (cleanup_regs.len > 0) {
-                    try writer.writeAll("                // Cleanup: release all allocated values\n");
-                    for (cleanup_regs) |reg_id| {
-                        // 检查是否是返回值寄存器
-                        const is_return_reg = if (maybe_reg) |reg| reg.id == reg_id else false;
-                        if (!is_return_reg and self.shouldReleaseReg(reg_id)) {
-                            if (alloca_regs.contains(reg_id)) {
-                                try writer.print("                reg_{d}.*.release(runtime.runtime_allocator);\n", .{reg_id});
-                            } else {
-                                try writer.print("                reg_{d}.release(runtime.runtime_allocator);\n", .{reg_id});
-                            }
-                        }
-                    }
+                    try self.emitCleanup(writer.list, cleanup_regs, maybe_reg, "                ", .{});
                 }
                 if (maybe_reg) |reg| {
                     // 检查是否是 alloca 寄存器

@@ -121,7 +121,7 @@ flowchart TD
 
 | 文件 | 行数级别变更 |
 |---|---|
-| `src/aot/native_linker.zig` | +约 145 行（字段 5、收集与发射 48、分派 22、P1 `emitCatchSharedCleanup` 40、handler case 排序 10，含注释） |
+| `src/aot/native_linker.zig` | +约 145 行（字段 5、收集与发射 48、分派 22、P1 `emitCatchSharedCleanup` 40、handler case 排序 10，含注释）；本轮统一发射点后净 −322 行（见 8.3） |
 | `src/aot/runtime_lib_template.zig` | +17 行（helper 与文档注释） |
 
 ## 6. 影响与风险评估
@@ -152,14 +152,68 @@ flowchart TD
 | 问题 | 说明 |
 |---|---|
 | 5 处内联清理未共享 | `cleanup_registers` 非空但过滤后无堆寄存器（全为 alloca/this/ref_ptr/标量）⇒ 无表可建，回落到注释 + 空循环；无实际收益空间 |
-| ret 前清理未共享 | `// Cleanup` / `// Cleanup: release allocated values (except return value)` 共约 700 处，每函数/分支一次，非重复样板主体；后续可评估合并 |
-| 既有 PHP 差异 | `exc_cleanup.php` 中 6 处（构造顺序、循环内对象未析构、覆盖写析构时机、异常未捕获）为**修改前已存在**，与本工单无关，另行立项 |
+| ret 前清理已统一、未共享 | 35 处 `// Cleanup` 发射点已收敛到 `emitCleanup`（见 8.3）；共享表实测负收益（1.33 站点/函数，552/706 仅 1 站点）⇒ 保留内联 |
+| 既有 PHP 差异 | `exc_cleanup.php` 中 6 处（构造顺序、循环内对象未析构、覆盖写析构时机、异常未捕获）为**修改前已存在**，与本工单无关；已单独立项 `AOT-CODEGEN-025` 并**全部修复**（D1/D2/D3，`exc_cleanup` 现与 PHP 逐字一致） |
 
 ## 8. 后续开发 / 优化建议
 
+### 8.1 本轮「后续建议全部执行」结果
+
+| 建议 | 结论 | 数据 |
+|---|---|---|
+| P0 补回 `probes/composer` 依赖，恢复 p0/p1 回归 | **完成**（改法升级为根治） | ① `multi_file_compiler`：`temp_options.input_file = file_path`，修复每个 include 单元的 IR `source_file` 误用入口文件 ⇒ `__DIR__`/`__FILE__` 正确；② `parser.parseConst` 增加 `in_class`：类常量名不再做命名空间解析（原先注册名变成 `Ns\K`，`C::K`/`self::K`/`static::K` 全部查不到）；③ p0/p1 探针改为静态 require 链（composer ClassLoader 的动态 include 无法 AOT 闭环）。结果：`p0_autoload`、`p1_container` 与 PHP **DIFF_OK**（`version=12.73.0` 走 `static::VERSION` 延迟绑定）；附验证探针 `const_lsb`：`static::V`（基类/子类）、`self::V`、`A::V`、`B::V` 全部逐字一致 |
+| P1 ret 前清理（约 940 处）评估共享化 | **已评估：不回滚式保留（实测负收益）** | 函数级 ret 表 701 张，但 `writeCleanupExcludingReturn` 实际仅 20 处调用点（其余 `// Cleanup` 来自 31 个其它发射点）⇒ 生成码 127,212 → 128,740（+1.2%）、字节 +2.1%、二进制 −0.64%。已回滚；后续须先把 31 处发射点收敛到统一 helper，再按站点数门控 |
+| P2 清理桩改 `@call(.never_inline)` | **实测零影响，已回滚** | 二进制前后均为 7,647,672 B（LLVM 本来就未内联该桩）；生成码反而 +78 KB（`@call` 语法更长） |
+| P2 共享表仅对站点数 ≥ 2 的函数发射 | **实测负收益，已回滚** | 单站点函数回落内联后，一处内联展开（约 60 行）远大于表声明（1 行）⇒ 生成码 127,212 → 131,196（+3.1%）、字节 +2.56%、二进制不变 |
+
+### 8.2 下一轮建议
+
 | 优先级 | 建议 | 影响面 | 落地成本 |
 |---|---|---|---|
-| P0 | 把 `p0_autoload` / `p1_container` 探针缺失的 `probes/composer` 依赖补回，恢复多文件 autoload 回归 | 回归覆盖 | 低 |
-| P1 | ret 前清理（约 700 处）评估共享化 | 生成码再降 2~4% | 中 |
-| P2 | 共享表仅对「站点数 ≥ 2」的函数发射，进一步减少 1 站点函数的表开销 | 生成码微降、热路径微升 | 低 |
-| P2 | 将 `__aot_exc_cleanup_regs` 改为函数末尾 `@call(.never_inline)` 清理桩，减少 I-cache 占用 | 二进制再降 | 中 |
+| P1 | ~~统一 31 处 `// Cleanup` 发射点到统一 helper~~ | **本轮已完成**，见 8.3 | — |
+| P2 | 把 `p0/p1` 静态 require 链纳入 `zig build test-aot` 门禁 | 回归覆盖 | 低 |
+| P2 | ~~`exc_cleanup.php` 6 处析构顺序差异另行立项~~ → **已立项并全部修复**：`AOT-CODEGEN-025_exc_cleanup析构语义差异立项_ce995c1.md`（D3 异常丢失 P0 / D2 异常期析构 P1 / D1 析构时机 P1） | 语义对齐 | 中 |
+
+### 8.3 本轮「统一清理发射点」结果（P1 建议落地）
+
+| 项 | 数据 |
+|---|---|
+| 收敛站点 | 37 处 `emitCleanup` 调用点（覆盖 ret / 否则分支 / 无终止符 / 状态机 return）；`writeCleanupExcludingReturn`（12 处）与 `writeThrowTerminator` 共用同一 `emitCleanupBody` |
+| 源码净变更 | `native_linker.zig` 净 −322 行（124 插入 / 446 删除） |
+| 生成码（Application 切片 41 文件） | 127,212 → 126,953 行（−259）；6,069,772 → 6,011,874 B（−57,898，−0.95%） |
+| 产物二进制 | 7,647,664 → 7,499,920 B（−147,744，−1.93%） |
+| `release(...)` 行 | 22,999 → 22,999（**释放集合逐站点完全不变**） |
+| 等价性 | 生成码去掉 `if (!x.isNull())` 守卫后逐行比较：非空行差异 **0**；520 行差异全部是旧注释前缀 `"\n    // Cleanup"` 带来的空行删除 |
+
+统一口径（`CleanupOptions`，默认 = 形态 C 完整过滤）：排除返回/异常寄存器、`shouldReleaseReg == false`、`$this`、`ref_ptr`、引用参数 alloca；alloca 走 `.*.release`，普通寄存器直接 `release`。历史差异用显式选项保留：`skip_alloca`（单块 throw 只清临时量）、`skip_stored_to_alloca` + `skip_unset` + `allow_capture_bound`（单基本块族）、`pad`（站点额外缩进）。
+
+**非 alloca 不再发 `isNull` 守卫**：`Value.release` 对 null 直接回落（`isRef`/`isString`/`isArray`/…/`hasResourceType` 全不匹配）⇒ 守卫是纯代码噪声，这是本次生成码/二进制下降的主要来源。
+
+顺带修复的历史问题：
+
+- `tryGenerateSimpleIfElsePattern` 的 then 返回臂曾连续发射两份相同 cleanup（`appendThisRetainIfNeeded` 前一份、返回类型分支内再一份），void 分支还有第三份 ⇒ 合并为一次。
+- 单基本块 `else`/无终止符路径删除遗留 `DBG-CLEANUP` 调试打印（每寄存器一行 stderr）。
+
+共享化评估（结论：不做）：
+
+- 切片中 706 个函数共 941 个清理块，平均 **1.33 个/函数**，552 个函数只有 1 个站点 ⇒ 表声明开销 ≥ 单站点内联收益；与上一轮「701 张表仅 20 处实际调用 ⇒ +1.2%」一致。
+- 站点 ≥ 2 才发表的门控上一轮已实测 +3.1%，不再重复。
+
+**保留未统一的站点**（语义特化，不属 ret 前清理族）：
+
+| 站点 | 原因 |
+|---|---|
+| `generateCleanupCodeExcept` 内联回落 | 已有函数级 `aot_cleanup_exception` 主路径；回落分支需按 catch 引用集过滤 |
+| 状态机 `generateTerminatorSimple` 的 ret/throw | ret 只放行 alloca + 自有调用结果（带 liveness）；throw 跳过 alloca / 逃逸 throw 只清局部槽 |
+| `generateReturnInBlock` | 只释放 alloca 槽（无注释头，不在本族） |
+| `// Cleanup: {label}` | 标签说明，不是清理发射点 |
+
+**验证**：
+
+1. `timeout 240 zig build` → exit 0
+2. `timeout 600 zig build test` → exit 0
+3. `timeout 900 zig build test-aot` → exit 0
+4. Application 切片：PHP 与 AOT 输出逐字一致（`app=Illuminate\Foundation\Application` / `answer=42`）；修改前后 AOT 二进制输出相同
+5. 7 个功能探针 `p0_autoload`、`p1_container`、`p2_try_catch`、`p1_handler_cleanup`、`p1_spl_autoload`、`p1_dup_cond`、`const_lsb`：与 PHP **DIFF_OK**
+6. 异常探针 `exc_cleanup` / `exc_uncaught`：HEAD 编译器 vs 新编译器产物输出**逐字相同**（6 处既有 PHP 差异不变）
+7. 热路径基准 `bench_hot_cleanup`：user 0.50~0.53s，与修改前 0.49~0.52s 同噪声带，无退化

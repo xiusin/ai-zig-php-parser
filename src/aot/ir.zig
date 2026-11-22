@@ -353,6 +353,11 @@ pub const Function = struct {
     returns_reference: bool = false,
     /// PHP variable register ID → variable name (survives optimization)
     var_names: std.AutoHashMapUnmanaged(u32, []const u8) = .{},
+    /// ★AOT-CODEGEN-025 D1：mem2reg 后仍「被 PHP 变量持有」的值寄存器。
+    /// 变量被提升后没有 home 槽，值寄存器与临时量无法区分；
+    /// codegen 的 liveness 提前归还不得释放这些寄存器（否则变量在最后一次使用即析构，
+    /// 与 PHP「活到作用域退出」不符）。由 mem2reg 在替代 load/建 phi 时登记。
+    var_owned_regs: std.AutoHashMapUnmanaged(u32, void) = .{},
     /// 参数类型字符串列表（与 params 一一对应，无类型声明时为空字符串）
     param_types: []const []const u8 = &.{},
     /// 参数是否允许 null
@@ -402,6 +407,7 @@ pub const Function = struct {
         self.ref_params.deinit(self.allocator);
         self.cow_skip_params.deinit(self.allocator);
         self.var_names.deinit(self.allocator);
+        self.var_owned_regs.deinit(self.allocator);
     }
 
     /// Add a parameter

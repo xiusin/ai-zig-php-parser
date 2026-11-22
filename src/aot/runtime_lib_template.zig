@@ -31968,6 +31968,38 @@ fn markDestructed(obj: *PHPObject) void {
     }
 }
 
+/// ★AOT-CODEGEN-025 D2：在干净的异常上下文里调用用户析构函数。
+///
+/// 生成码的每个异常检查点都拿全局 `hasException()` 判定「本次调用是否抛出」；
+/// 异常展开期释放对象时外层异常仍处于 pending，析构体会在第一条语句后的检查点
+/// 被误判为「自己抛了异常」而提前 return，剩余副作用（echo/日志/关资源/计数）全部丢失。
+///
+/// 语义（PHP 8.5.8 实测）：
+///   · 析构体执行期间外层异常暂不参与检查点判定；
+///   · 析构体自身抛出的异常**覆盖**外层异常，并可由外层 catch 捕获（不链式保留）；
+///   · 析构体未抛出 ⇒ 原样恢复外层异常。
+///
+/// 所有权：进入时把全局持有的一份引用转移进 `saved_ex`（不 retain/release）；
+/// 新抛则归还该引用，未抛则连同 `has_exception` 一起放回全局。
+fn invokeDestructorCleanContext(method: MethodFn, this_val: Value, obj_allocator: Allocator) void {
+    const saved_has = has_exception;
+    const saved_ex = current_exception;
+    if (saved_has) {
+        has_exception = false;
+        current_exception = Value.initNull();
+    }
+    defer {
+        if (has_exception) {
+            // 析构体内新抛优先（PHP：覆盖外层异常）
+            if (saved_has) saved_ex.release(runtime_allocator);
+        } else if (saved_has) {
+            current_exception = saved_ex;
+            has_exception = true;
+        }
+    }
+    _ = method(this_val, &.{}, obj_allocator) catch {};
+}
+
 /// 立即对对象触发 __destruct（若尚未触发），用于 unset 时 PHP 语义。
 /// 不释放内存，等待真正的 refcount 归零时 deinit 再释放。
 pub fn php_force_destruct_if_object(val: Value) void {
@@ -31981,7 +32013,7 @@ pub fn php_force_destruct_if_object(val: Value) void {
             const this_val = Value_initObject(obj);
             const guard = ClassContext.init(meta, lookup.owner);
             defer guard.deinit();
-            _ = lookup.method.func(this_val, &.{}, obj.allocator) catch {};
+            invokeDestructorCleanContext(lookup.method.func, this_val, obj.allocator);
         } else {
             markDestructed(obj);
         }
@@ -32626,7 +32658,8 @@ pub const PHPObject = struct {
                         const this_val = Value_initObject(self);
                         const guard = ClassContext.init(meta, lookup.owner);
                         defer guard.deinit();
-                        _ = lookup.method.func(this_val, &.{}, self.allocator) catch {};
+                        // ★AOT-CODEGEN-025 D2：异常展开期也要跑完整析构体（见 helper 注释）
+                        invokeDestructorCleanContext(lookup.method.func, this_val, self.allocator);
                         // 析构函数执行完毕，恢复refcount为0以继续销毁流程
                         self.ref_count = 0;
                     }
