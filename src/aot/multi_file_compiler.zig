@@ -248,6 +248,11 @@ pub const MultiFileCompiler = struct {
         // 创建临时 options，设置不链接（只生成 IR）
         var temp_options = self.options;
         temp_options.link_executable = false;
+        // ★P0：每个被编译文件的 IR `module.source_file` 必须是**该文件**路径。
+        //   沿用入口文件会让 `__DIR__` / `__FILE__` 在所有 include 单元里都折叠到入口目录
+        //   （composer 的 `require_once __DIR__ . '/composer/autoload_real.php'` 会被折叠成
+        //   入口目录下的路径 ⇒ 占位调用名与依赖图 key 不匹配 ⇒ 运行期 undefined function）。
+        temp_options.input_file = file_path;
         // ★P0：每个文件分配独立的匿名类编号段（每文件 10 万容量），
         //   避免 `anonymous_class_0` 跨文件重名触发运行期 redeclare Fatal。
         temp_options.anon_class_id_base = @intCast(file_idx * 100_000);
