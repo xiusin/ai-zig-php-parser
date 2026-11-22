@@ -4169,6 +4169,24 @@ pub fn php_ensure_array_separated(val: *Value) void {
     }
 }
 
+/// ★AOT-CODEGEN-024：函数级共享异常清理。
+/// 生成器在函数入口构造一次寄存器指针表（`__aot_exc_cleanup_regs`），全部异常检查点
+/// 共用本函数遍历释放，不再逐点内联展开同一份 cleanup 集合。
+/// 语义与旧内联展开逐项一致：非 null 才归还引用，随后置 null 防二次释放。
+/// @param regs 函数级可清理寄存器指针表（仅普通 runtime.Value 声明的寄存器）
+/// @param skip catch 块异常对象（其引用由异常通道持有，不在此归还）；null 表示无例外
+pub fn aot_cleanup_exception(regs: []const *Value, skip: ?*const Value) void {
+    for (regs) |r| {
+        if (skip) |s| {
+            if (r == s) continue;
+        }
+        if (!r.isNull()) {
+            r.release(runtime_allocator);
+            r.* = Value.initNull();
+        }
+    }
+}
+
 /// 引用感知的赋值：如果目标含引用则写穿到堆单元，否则直接赋值
 /// @pre  target 指向有效的 Value（可为 Ref 或普通值）
 /// @post 新值写入实际存储位置，旧值已 release，新值已 retain

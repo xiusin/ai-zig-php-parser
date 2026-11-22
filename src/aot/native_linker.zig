@@ -456,6 +456,10 @@ pub const NativeLinker = struct {
     ///   releaseDeadOperands 布点依赖——状态机路径用位置枚举，native 路径只有块指针）。
     current_block_positions: ?*const std.AutoHashMap(*const IR.BasicBlock, usize) = null,
     current_catch_used_regs: ?*const std.AutoHashMap(usize, void) = null, // catch块中引用的寄存器集合（cleanup时跳过）
+    /// ★AOT-CODEGEN-024：函数级共享异常清理寄存器表（升序 id；函数入口发射
+    ///   `__aot_exc_cleanup_regs`）。非空且 catch 上下文为空时，异常清理站点只发一次
+    ///   `aot_cleanup_exception` 调用，不再逐点内联展开同一份 cleanup 集合。
+    current_exc_cleanup_ids: ?[]const usize = null,
     current_exception_owned_regs: ?[]const usize = null, // F-133: catch_/get_exception 结果寄存器（持有 getException() 转移的异常引用，升序）
     current_cond_br_source_block: ?usize = null, // 嵌套cond_br的源块索引（用于PHI incoming选择）
     current_cond_br_header_idx: ?usize = null, // 嵌套循环头块索引（用于while内重生成非phi指令）
@@ -7526,6 +7530,57 @@ pub const NativeLinker = struct {
                 }
             }
         }
+
+        // ★AOT-CODEGEN-024：函数级共享异常清理表。
+        //   背景：每个异常检查点都会经 generateCleanupCodeExcept 内联展开同一份函数级
+        //   cleanup 集合（Application 切片 2,895 处 × 平均 ~64 行 ⇒ 占生成码 63%）。
+        //   做法：函数入口构造一次寄存器指针表，站点只发一次 aot_cleanup_exception 调用。
+        //   表项限定为**普通 runtime.Value 声明**的寄存器：alloca（*Value）、引用参数 alloca
+        //   （**Value）、ref_ptr（*Value）、非 alloca 引用参数（*Value）、$this（借用）都排除；
+        //   其余与内联路径同口径（regMayHeap 或捕获绑定槽）。升序排列保证生成码可复现。
+        var ref_param_regs = std.AutoHashMap(usize, void).init(self.allocator);
+        defer ref_param_regs.deinit();
+        for (func.blocks.items) |blk_rp| {
+            for (blk_rp.instructions.items) |inst_rp| {
+                if (inst_rp.op != .param) continue;
+                const res_rp = inst_rp.result orelse continue;
+                for (func.ref_params.items) |ref_idx| {
+                    if (ref_idx == inst_rp.op.param.index) {
+                        try ref_param_regs.put(res_rp.id, {});
+                        break;
+                    }
+                }
+            }
+        }
+
+        var exc_cleanup_ids: std.ArrayList(usize) = .empty;
+        defer exc_cleanup_ids.deinit(self.allocator);
+        for (cleanup_registers.items) |reg_id| {
+            if (alloca_registers.contains(reg_id)) continue;
+            if (ref_param_alloca_map.contains(reg_id)) continue;
+            if (ref_ptr_regs.contains(reg_id)) continue;
+            if (this_regs.contains(reg_id)) continue;
+            if (ref_param_regs.contains(reg_id)) continue;
+            const is_capture_bound = capture_bound_slots.contains(reg_id);
+            if (!(self.regMayHeap(reg_id) or is_capture_bound)) continue;
+            try exc_cleanup_ids.append(self.allocator, reg_id);
+        }
+        std.mem.sort(usize, exc_cleanup_ids.items, {}, std.sort.asc(usize));
+
+        if (exc_cleanup_ids.items.len > 0) {
+            try code.appendSlice(self.allocator, "    // ★AOT-CODEGEN-024: shared exception-cleanup register table\n");
+            try code.appendSlice(self.allocator, "    const __aot_exc_cleanup_regs = [_]*runtime.Value{");
+            for (exc_cleanup_ids.items, 0..) |rid, k| {
+                if (k > 0) try code.appendSlice(self.allocator, ", ");
+                const _f = try std.fmt.allocPrint(self.allocator, "&reg_{d}", .{rid});
+                defer self.allocator.free(_f);
+                try code.appendSlice(self.allocator, _f);
+            }
+            try code.appendSlice(self.allocator, "};\n");
+            try code.appendSlice(self.allocator, "    _ = &__aot_exc_cleanup_regs;\n");
+        }
+        self.current_exc_cleanup_ids = exc_cleanup_ids.items;
+        defer self.current_exc_cleanup_ids = null;
 
         // 生成代码体
         if (func.blocks.items.len == 1) {
@@ -21618,15 +21673,19 @@ pub const NativeLinker = struct {
 
         // ★P2：共享异常清理 case（每个 handler 一段 + 未捕获一段）。
         //   抛点只发 `current_block = <清理 case>; continue;`，由这里统一清理后再跳 handler。
-        var scit = shared_cleanup_ids.iterator();
-        while (scit.next()) |entry| {
-            const hidx = entry.key_ptr.*;
-            const cid = entry.value_ptr.*;
+        //   ★AOT-CODEGEN-024 P1：handler case 改用「排除该 handler catch 引用集」的共享表 +
+        //   单次遍历调用（表在 case 内构造，仅异常路径执行）；按 hidx 升序发射保证可复现。
+        var scit_keys: std.ArrayList(u32) = .empty;
+        defer scit_keys.deinit(self.allocator);
+        var scit_iter = shared_cleanup_ids.keyIterator();
+        while (scit_iter.next()) |k| {
+            try scit_keys.append(self.allocator, k.*);
+        }
+        std.mem.sort(u32, scit_keys.items, {}, std.sort.asc(u32));
+        for (scit_keys.items) |hidx| {
+            const cid = shared_cleanup_ids.get(hidx).?;
             try writer.print("            {d} => {{ // __aot_cleanup_handler_{d}\n", .{ cid, hidx });
-            const prev_catch_for_cleanup = self.current_catch_used_regs;
-            self.current_catch_used_regs = catch_used_regs_map.get(hidx);
-            try self.generateCleanupCode(writer);
-            self.current_catch_used_regs = prev_catch_for_cleanup;
+            try self.emitCatchSharedCleanup(writer, hidx, catch_used_regs_map.get(hidx));
             try writer.print("                current_block = {d};\n                continue;\n            }},\n", .{hidx});
         }
         try writer.print("            {d} => {{ // __aot_cleanup_uncaught\n", .{uncaught_cleanup_id});
@@ -23725,11 +23784,76 @@ pub const NativeLinker = struct {
         try self.generateCleanupCodeExcept(writer, null);
     }
 
+    /// ★AOT-CODEGEN-024 P1：状态机 handler 清理 case 的共享表变体。
+    /// 表与函数级 `__aot_exc_cleanup_regs` 同源（`current_exc_cleanup_ids`：已按 regMayHeap/
+    /// 捕获绑定过滤并排除 alloca/ref_ptr/$this/引用参数），再排除该 handler 的 catch 引用集
+    /// （catch 块后续还要使用这些值）。表在 case 内构造——只有异常清理真正进入该分支时才
+    /// 初始化一次（正常路径零开销），随后单次遍历归还；替代原先每 handler 40+ 行的内联展开。
+    /// 无函数级表（cleanup 集合过滤后为空）时回落内联路径，保持逐字节等价。
+    fn emitCatchSharedCleanup(
+        self: *Self,
+        writer: anytype,
+        hidx: u32,
+        catch_set: ?*const std.AutoHashMap(usize, void),
+    ) !void {
+        if (self.current_func_has_suppression) {
+            try writer.writeAll("                runtime.php_error_suppress_reset();\n");
+        }
+        const all_ids = self.current_exc_cleanup_ids orelse {
+            const prev = self.current_catch_used_regs;
+            self.current_catch_used_regs = catch_set;
+            try self.generateCleanupCode(writer);
+            self.current_catch_used_regs = prev;
+            return;
+        };
+        var ids: std.ArrayList(usize) = .empty;
+        defer ids.deinit(self.allocator);
+        for (all_ids) |id| {
+            if (catch_set) |cs| {
+                if (cs.contains(id)) continue;
+            }
+            try ids.append(self.allocator, id);
+        }
+        if (ids.items.len == 0) return;
+        try writer.print("                const __aot_exc_cleanup_regs_h{d} = [_]*runtime.Value{{", .{hidx});
+        for (ids.items, 0..) |rid, k| {
+            if (k > 0) try writer.writeAll(", ");
+            try writer.print("&reg_{d}", .{rid});
+        }
+        try writer.writeAll("};\n");
+        try writer.print("                runtime.aot_cleanup_exception(&__aot_exc_cleanup_regs_h{d}, null);\n", .{hidx});
+    }
+
     fn generateCleanupCodeExcept(self: *Self, writer: anytype, except_reg: ?u32) !void {
         // F-115：跳出 `@` 抑制作用域的异常路径必须清零抑制计数，否则 push 了却没 pop ⇒
         //   该执行流之后所有本该打印的诊断被静默吞掉（门 SUPB `L1`／探针 P1 实测；PHP 侧是 `AFTER` 必打）。
         if (self.current_func_has_suppression) {
             try writer.writeAll("    runtime.php_error_suppress_reset();\n");
+        }
+        // ★AOT-CODEGEN-024：函数级共享异常清理——`__aot_exc_cleanup_regs` 在函数入口构造一次，
+        //   全部异常站点共用同一次遍历调用。表内容 = 下方内联路径在该上下文会释放的同一集合
+        //   （catch 上下文为空时逐项等价；catch handler 的清理 case 过滤集合随 handler 变化 ⇒
+        //   继续走内联路径）。
+        if (self.current_catch_used_regs == null) {
+            if (self.current_exc_cleanup_ids) |exc_ids| {
+                if (exc_ids.len > 0) {
+                    if (except_reg) |ex_reg| {
+                        // skip 只接受普通 Value 声明的寄存器（指针声明/已过滤寄存器不在表内，
+                        // 取 &reg_N 类型不匹配 ⇒ 直接按无例外处理，语义等价）。
+                        const ex_usize: usize = ex_reg;
+                        const skip_is_ptr = self.isAllocaReg(ex_usize) or self.isRefParamAlloca(ex_usize) or
+                            (if (self.current_ref_ptr_regs) |rpr| rpr.contains(ex_usize) else false);
+                        if (skip_is_ptr) {
+                            try writer.writeAll("        runtime.aot_cleanup_exception(&__aot_exc_cleanup_regs, null);\n");
+                        } else {
+                            try writer.print("        runtime.aot_cleanup_exception(&__aot_exc_cleanup_regs, &reg_{d});\n", .{ex_reg});
+                        }
+                    } else {
+                        try writer.writeAll("        runtime.aot_cleanup_exception(&__aot_exc_cleanup_regs, null);\n");
+                    }
+                    return;
+                }
+            }
         }
         if (self.current_cleanup_regs) |regs| {
             if (regs.len > 0) {
