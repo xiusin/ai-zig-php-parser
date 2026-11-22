@@ -468,7 +468,7 @@ pub const Parser = struct {
                 if (self.peek.tag == .double_colon or self.peek.tag == .k_function or self.peek.tag == .k_fn) return self.parseExpressionStatement();
                 return self.parseStatic();
             },
-            .k_const => self.parseConst(.{}),
+            .k_const => self.parseConst(.{}, false),
             // F-1（AOT-CODEGEN-012）：AOT+PHP 模式下 `go(...)` 是 builtin 协程 spawn 函数调用，
             // 裸语句须与赋值形 `$id = go(...)` 同路径（function_call，实参逐个解析）——
             // 原无条件 parseGo 会把 `($f, 1, 2)` 当括号表达式按逗号折叠，静默丢参。
@@ -772,7 +772,7 @@ pub const Parser = struct {
             if (self.curr.tag == .t_attribute_start) member_attributes = try self.parseAttributes();
 
             if (self.curr.tag == .k_const) {
-                try members.append(self.allocator, try self.parseConst(.{}));
+                try members.append(self.allocator, try self.parseConst(.{}, true));
             } else if (self.curr.tag == .k_use) {
                 try members.append(self.allocator, try self.parseTraitUse());
             } else {
@@ -976,7 +976,7 @@ pub const Parser = struct {
 
         // 处理 const 声明
         if (self.curr.tag == .k_const) {
-            return self.parseConst(modifiers);
+            return self.parseConst(modifiers, true);
         }
 
         if (self.curr.tag == .k_function or self.curr.tag == .k_fn) {
@@ -1944,7 +1944,10 @@ pub const Parser = struct {
         return self.createNode(.{ .tag = .static_stmt, .main_token = token, .data = .{ .static_stmt = .{ .vars = try self.context.arena.allocator().dupe(ast.Node.Index, vars.items) } } });
     }
 
-    fn parseConst(self: *Parser, modifiers: ast.Node.Modifier) anyerror!ast.Node.Index {
+    /// @param in_class 类/接口/trait/enum 成员常量：常量名是类内标识符，**不得**做命名空间
+    ///   解析（否则 IR/运行期注册名变成 `Ns\K`，`self::K` / `static::K` / `C::K` 全部查不到）；
+    ///   顶层 `const` 仍按命名空间常量解析全名。
+    fn parseConst(self: *Parser, modifiers: ast.Node.Modifier, in_class: bool) anyerror!ast.Node.Index {
         const token = try self.eat(.k_const);
         // 支持类型化常量: const TYPE NAME = value; (PHP 8.3+)
         // 如果 curr 是类型 token 且 peek 不是 '=' 或 ',', 则为类型注解
@@ -1961,7 +1964,7 @@ pub const Parser = struct {
         // R-2（甲批扩展）：const 常量名位旗标门控容忍支（`const Get = 1;` 今日绿不得转红）
         const name_tok = try self.eatNameIdentifier();
         const raw_name_id = try self.context.intern(self.lexer.buffer[name_tok.loc.start..name_tok.loc.end]);
-        const name_id = try self.context.resolveName(raw_name_id);
+        const name_id = if (in_class) raw_name_id else try self.context.resolveName(raw_name_id);
         _ = try self.eat(.equal);
         const val = try self.parseExpression(0);
         _ = try self.eat(.semicolon);
