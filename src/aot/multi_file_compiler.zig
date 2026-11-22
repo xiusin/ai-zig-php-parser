@@ -224,7 +224,8 @@ pub const MultiFileCompiler = struct {
                     try pending.append(self.allocator, cand);
                 }
             }
-            if (pending.items.len == 0) break;
+            const has_uncompiled = self.compiled_files.count() < self.dependency_resolver.getFileCount();
+            if (pending.items.len == 0 and !has_uncompiled) break;
 
             var added_any = false;
             for (pending.items) |raw| {
@@ -237,6 +238,19 @@ pub const MultiFileCompiler = struct {
                 try self.extra_compile_order.append(self.allocator, raw);
                 if (self.options.verbose) {
                     std.debug.print("  Dynamic include unit: {s}\n", .{raw});
+                }
+            }
+            // 候选文件的静态依赖（如 polyfill bootstrap.php → bootstrap80.php）也要入图，
+            // 否则占位调用 `__aot_inc_<abs>` 在 linkIncludeUnits 处无单元可链。
+            const dep_files = try self.dependency_resolver.getCompilationOrder();
+            for (dep_files) |dep_path| {
+                if (self.compiled_files.contains(dep_path)) continue;
+                if (!try self.compileFile(dep_path, next_idx)) continue;
+                next_idx += 1;
+                added_any = true;
+                try self.extra_compile_order.append(self.allocator, dep_path);
+                if (self.options.verbose) {
+                    std.debug.print("  Static dependency unit: {s}\n", .{dep_path});
                 }
             }
             if (!added_any) break;

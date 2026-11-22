@@ -4289,6 +4289,7 @@ const builtin_function_map = std.StaticStringMap(BuiltinFn).initComptime(.{
     .{ "gc_collect_cycles", wrapBuiltin_gc_collect_cycles },
     .{ "ini_get", wrapBuiltin_ini_get },
     .{ "headers_sent", wrapBuiltin_headers_sent },
+    .{ "stream_resolve_include_path", wrapBuiltin_stream_resolve_include_path },
     .{ "getrusage", wrapBuiltin_getrusage },
     .{ "json_decode", wrapBuiltin_json_decode },
     .{ "json_last_error_msg", wrapBuiltin_json_last_error_msg },
@@ -12422,6 +12423,25 @@ pub fn php_headers_sent(args: []const Value, allocator: Allocator) !Value {
 fn wrapBuiltin_headers_sent(ctx: Value, args: []const Value, allocator: Allocator) !Value {
     _ = ctx;
     return php_headers_sent(args, allocator);
+}
+
+/// stream_resolve_include_path($filename)：按 include_path 解析为绝对路径。
+/// AOT 产物无 php.ini include_path ⇒ 语义等同「相对当前工作目录解析」；
+/// 未命中返回 false（PHP 未找到时即 false）。
+pub fn php_stream_resolve_include_path(args: []const Value, allocator: Allocator) !Value {
+    if (args.len != 1) return error.InvalidArgumentCount;
+    if (!args[0].isString()) return Value.initBool(false);
+    const path = args[0].asString().data;
+    std.Io.Dir.cwd().access(getIo(), path, .{}) catch return Value.initBool(false);
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const len = std.Io.Dir.cwd().realPathFile(getIo(), path, &buf) catch return Value.initBool(false);
+    const str = try PHPString.init(allocator, buf[0..len]);
+    return Value.initString(str);
+}
+
+fn wrapBuiltin_stream_resolve_include_path(ctx: Value, args: []const Value, allocator: Allocator) !Value {
+    _ = ctx;
+    return php_stream_resolve_include_path(args, allocator);
 }
 
 pub fn php_getrusage(args: []const Value, allocator: Allocator) !Value {

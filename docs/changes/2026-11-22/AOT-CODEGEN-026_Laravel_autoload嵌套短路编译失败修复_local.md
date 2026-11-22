@@ -94,30 +94,80 @@ cd /Users/wangjianjun/products/parser
 | Composer 形状回归语料 | `hcli:x` / `helse:x` / `ok` 与 PHP 逐字一致 |
 | `zig build` | exit 0 |
 | `zig build test` | exit 0 |
-| `zig build test-aot` | 9 Tests, 9 Passed（含新增语料） |
-| `app/artisan` 多文件编译 | 7 文件（autoload_static / platform_check / ClassLoader / autoload_real / autoload / bootstrap/app + artisan），`Success` |
+| `zig build test-aot` | 11 Tests, 11 Passed（含新增语料） |
+| `app/artisan` 多文件编译 | 51 文件（原 7 单元 + Composer `$files` 29 + 其静态依赖 15），`Success` |
 
-## 6. 遗留（编译已通，运行期尚未打通）
+## 6. 第二批阻塞处理（运行期推进）
 
-`app/artisan` 运行期的下一批阻塞（与本次编译修复解耦）：
+按第 6 节工单逐项落地：
 
-1. **P0**：`headers_sent()` 未实现 ⇒ `Call to undefined function headers_sent()`。
-   CLI 语义可先按 `false` 实现（Laravel/Composer 的常见路径）。
-2. **P0**：Composer `$files` 自动加载循环中的 `require $file` 是动态路径，
-   AOT 运行期按设计抛 `Error`。需要「静态常量数组 → 多文件单元」的解析/分派机制
-   （Composer 的 `ComposerStaticInit…::$files` 值是编译期常量）。
-3. **P1**：`empty($GLOBALS['__composer_autoload_files'][$id])` 在 AOT 下发出
-   `Undefined global variable $__composer_autoload_files` 警告（PHP 的
-   `empty/isset` 语境应静默）。
-4. **P1**：`spl_autoload_register` / `spl_autoload_unregister` 运行期语义
-   （类自动加载回调）仍需按 020 的方向继续验证。
+### 6.1 `headers_sent()`（P0）
 
-## 7. 后续建议
+- 运行时新增 `php_headers_sent`：`q4_headers_output_started` 在 stdout 首次输出
+  （`q4OutputWrite` / `q4WriteFd(fd==1)`）置真，与 PHP CLI 实测一致
+  （无输出 `false`，`echo "x"` 后 `true`）。by-ref 出参暂不物化（CLI 未消费）。
+- 接入内建表（动态调用面）与 `builtin_map`（直调面）。
+
+### 6.2 `$GLOBALS` 静默语义（P1）
+
+- `global_get_dynamic` 增加 `no_warn` 字段：
+  - `empty/isset($GLOBALS[k][k2])` 的内层基值经 `generateQuietBaseExpr` 走静默读
+    （`getGlobalVarDynamicGlobalNoWarn`）。
+  - `$GLOBALS[k][…] = v` 自动建链的 RMW 根读取改为 `via_globals + no_warn`
+    （赋值语境 PHP 零诊断）。
+- 优化器 `isObservableUninitRead` 同步识别 `no_warn`（可安全删除）。
+
+### 6.3 Composer `$files` 动态 require（P0）
+
+实现分四步：
+
+1. **候选收集**（`ir_generator.collectStaticIncludeCandidates`）：静态属性默认值若为
+   「32 位十六进制键 → 可折叠 .php 路径」的非空数组（Composer `$files` 形态），
+   把绝对路径记入 `IR.Module.static_include_candidates`；
+   `$classMap` 等类名键路径数组不命中。
+2. **并入编译图**（`multi_file_compiler.expandStaticIncludeCandidates`）：候选迭代到
+   不动点并入依赖图并编译；候选文件的静态依赖（如 `bootstrap.php → bootstrap80.php`）
+   一并补齐；realpath 去重；候选串保持原始形态以便运行期逐字匹配。
+3. **单元与分派**：
+   - 无顶层语句的编译文件合成返回 `int(1)` 的桩单元（函数已全局注册）；
+   - 动态候选单元不参与启动期兜底执行（避免先执行一次、动态 require 再执行 ⇒ 重声明）；
+   - `NativeLinker` 生成 `__aotDynamicInclude(path, is_once)` 路径分派器，
+     启动期挂载 `runtime.q4_dynamic_include_dispatch`；
+   - 运行时 `php_include_dynamic` / `php_include_dynamic_once` 命中则调用已编译单元，
+     未命中回落原 `Error`。
+4. **同名去重**：条件 polyfill（`bootstrap.php` 与 `bootstrap80.php` 同声明
+   `grapheme_*`）在 AOT 全量编译时保留先序声明、跳过后者，避免 Zig
+   `duplicate struct member`。
+
+同时修复 `dump.php` 暴露的 walker 缺口：if/else 的 else 臂尾 `.br` 指向循环头时，
+循环派发曾以外层臂 `end_idx` 为界（`else{foreach}` 得空区间，循环整段丢失）；
+改为全函数范围派发 + `defer_loop_fallthrough` 交还出口块。
+
+### 6.4 `stream_resolve_include_path()`（P0 运行期新发现）
+
+Composer `ClassLoader::findFileWithExtension` 依赖该函数；按「相对 cwd 解析 +
+realpath」实现（AOT 产物无 php.ini include_path）。
+
+### 6.5 验证
+
+| 项 | 结果 |
+|---|---|
+| `headers_sent` 探针 | `bool(false)` / `xbool(true)` 与 PHP 逐字一致 |
+| `empty/isset/赋值 $GLOBALS` 探针 | `true false false`，零告警 |
+| 动态 require 多文件探针 | `dyn` 与 PHP 一致 |
+| 新回归语料 `dynamic_include_dispatch.php` | 通过（`helper-ok`） |
+| `zig build test` / `test-aot` | exit 0 / 11 Tests, 11 Passed |
+| `app/artisan` | 编译 51 文件成功；运行越过 Composer files 循环与 ClassLoader 初始化 |
+
+## 7. 遗留与后续建议
+
+`app/artisan` 运行期当前阻塞：`Class "Illuminate\Foundation\Application" not found`。
+根因是 **类级静态加载** 尚未打通——Composer ClassLoader 对未知类执行
+`include $file`（运行期路径），而框架类文件从未进入编译图。
 
 | 优先级 | 事项 |
 |---|---|
-| **P0** | 实现 `headers_sent()`（CLI 恒 `false`，或跟踪输出状态）；补齐 `ini_get` 常用键的确定性返回值 |
-| **P0** | Composer `$files` 静态化：识别 `$files` 常量数组 → 把每个文件纳入多文件编译单元 → 运行期 `require $file` 按路径分派到已编译单元（找不到再抛 Error） |
-| **P1** | `$GLOBALS[...]` 在 `empty/isset` 语境下静默（与 `markIssetQuietChain` 同口径） |
-| **P1** | 为该类「嵌套 cond_br 收口」补一组 IR 级单测（不依赖外部探针目录），防止后续 walker 改动回退 |
-| **P2** | 将 `/tmp/laravel-aot-probe/probes/v5-v7` 的控制流形状并入 `fixtures/aot_diff/regression`（当前已并入 `composer_autoload_shape.php`） |
+| **P0** | 类级静态加载：解析 `autoload_static.php` 的 PSR-4/classmap，把入口可达的类文件递归并入编译图；运行期 `spl_autoload_call` 命中已编译类（未命中再走 ClassLoader） |
+| **P1** | 动态 include 分派的路径规范化：目前依赖「PHP 拼接串与编译期候选串逐字一致」；补充 canonical 形式双匹配 |
+| **P1** | 为该类「嵌套 cond_br 收口」「else 臂循环派发」补 IR 级单测，防 walker 回退 |
+| **P2** | `headers_sent(&$file, &$line)` 出参物化；`ini_get` 常用键继续补全 |

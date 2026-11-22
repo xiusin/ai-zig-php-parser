@@ -7639,7 +7639,12 @@ pub const IRGenerator = struct {
         }
 
         // ④ 链式/追加：读根值；缺失（null）⇒ 新建数组按 PHP 自动建链语义补位。
-        const base_raw = try self.emitWithResult(.{ .global_get_dynamic = .{ .name_reg = k0 } }, .php_value);
+        //   PHP 的 `$GLOBALS[k][…] = v` 是赋值语境：根缺失静默自动建链，零诊断。
+        const base_raw = try self.emitWithResult(.{ .global_get_dynamic = .{
+            .name_reg = k0,
+            .via_globals = true,
+            .no_warn = true,
+        } }, .php_value);
         const null_reg = try self.emitWithResult(.{ .const_null = {} }, .php_value);
         const is_null = try self.emitWithResult(.{ .identical = .{ .lhs = base_raw, .rhs = null_reg } }, .php_value);
         const fresh = try self.emitWithResult(.{ .array_new = .{ .capacity = 8 } }, .php_value);
