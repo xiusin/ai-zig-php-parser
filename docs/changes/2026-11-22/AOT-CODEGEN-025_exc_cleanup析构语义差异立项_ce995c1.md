@@ -281,8 +281,8 @@ IR 层（`--dump-ir`）中 `$x = new D('new')` 已被 SSA 重命名为新值寄�
 ### 9.3 未做（留给后续子工单）
 
 - ~~D2（025-B）~~：已在第 10 节修复；`exc_cleanup` case 2 的 `dtort2` 已恢复。
-- D1（025-C）：局部变量析构时机提前；`exc_cleanup` case 1/3/4 顺序差异仍在。
-- 未把新探针写入 `zig build test-aot` 门禁（属 024 文档 P2 建议，另行处理）。
+- ~~D1（025-C）~~：已在第 11 节修复；`exc_cleanup` case 1/3/4 顺序差异已消除。
+- ~~未把新探针写入 `zig build test-aot` 门禁~~：已在第 12 节落地。
 
 ## 10. 实施记录：025-B（D2）已修复
 
@@ -363,3 +363,39 @@ helper 的所有权配平：保存时把全局那份引用移到 `saved_ex`（�
 - 未被 mem2reg 提升的变量（引用参数、条件未定义、F-132 异常处理器可达等）仍由真实 alloca 槽承载，清理语义不变。
 - 若未来新增「变量值寄存器」通道（例如新的 SSA 变换），需要同步登记到 `func.var_owned_regs`，否则会重现提前析构。
 - 025 三项子工单至此全部关闭；024 文档遗留的 `exc_cleanup` 6 处差异不再存在。
+
+## 12. 回归门禁：`fixtures/aot_diff/regression` 纳入 `zig build test-aot`
+
+### 12.1 语料
+
+| 文件 | 覆盖 |
+|---|---|
+| `fixtures/aot_diff/regression/exc_cleanup.php` | 025 原始 6 处差异（D1/D2/D3 综合） |
+| `exc_dtor_throws.php` | D2 边界：析构体内抛异常覆盖外层 |
+| `exc_dtor_pending_flag.php` | D2：异常展开期析构体完整执行 |
+| `exc_tail_throw_shapes.php` | D3：for/while/foreach/if/continue 尾部 throw 矩阵 |
+| `exc_overwrite_order.php` | D1：覆盖写 + 构造/析构交错 |
+| `autoload_static.php` + `lib/base.php` + `lib/child.php` | p0/p1 的无 composer 等价：两级静态 require 链、`__DIR__`、`self::`/`static::` 常量、`new $class` |
+
+### 12.2 运行器增强（`src/aot/tools/aot_diff_runner.zig`）
+
+| 变更 | 说明 |
+|---|---|
+| 继承父进程环境 | 原先 `std.Io.Threaded` 用空环境启动子进程 ⇒ `zig build-exe` 报 `AppDataDirUnavailable`；改为与 `native_linker` 同口径传入 `std.c.environ` |
+| golden 模式 | 存在同名 `<test>.php.expected` 时以它为准（AOT 输出逐字比对）；无 golden 时仍走「解释器 vs AOT」差分。用于树遍历解释器尚未实现 `__destruct` 的语义探针，避免门禁被解释器缺口阻塞 |
+
+### 12.3 构建接线
+
+`build.zig`：`aot_test_step.dependOn(&run_aot_diff.step)` ⇒ `zig build test-aot` 现在同时运行 AOT 单元测试与差分回归；`zig build test-aot-diff` 仍可单独运行。
+
+运行器默认语料目录同步改为 `fixtures/aot_diff`（原 `test/aot_diff` 被 `.gitignore` 的 `/test*` 与 `test/aot_diff/` 规则忽略，无法入库）。
+
+### 12.4 验证
+
+| 项 | 结果 |
+|---|---|
+| `zig build test-aot-diff` | **8 Tests, 8 Passed, 0 Failed** |
+| `zig build test-aot`（含差分） | exit 0，8/8 |
+| `zig build test` | exit 0 |
+
+**已知差异（非 AOT）**：树遍历解释器当前不执行 `__destruct`（golden 探针的解释器输出无 `dtor*` 行），因此这 5 个探针使用 `.expected`；AOT 侧与 PHP 8.5.8 逐字一致。解释器补齐析构后可移除对应 `.expected`，恢复纯差分。

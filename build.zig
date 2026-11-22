@@ -548,6 +548,8 @@ pub fn build(b: *std.Build) void {
     // Ensure the interpreter is built and installed first
     run_aot_diff.step.dependOn(b.getInstallStep());
     aot_diff_step.dependOn(&run_aot_diff.step);
+    // ★AOT-CODEGEN-025：静态 require 链（p0/p1 等价）与异常语义探针纳入 test-aot 门禁
+    aot_test_step.dependOn(&run_aot_diff.step);
 
     // Clean step
     const clean_step = b.step("clean", "Clean build artifacts");

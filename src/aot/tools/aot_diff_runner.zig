@@ -1,6 +1,6 @@
 const std = @import("std");
 
-const DEFAULT_TEST_DIR = "test/aot_diff";
+const DEFAULT_TEST_DIR = "fixtures/aot_diff";
 const INTERPRETER_BIN = "zig-out/bin/php-interpreter";
 const DEFAULT_CACHE_DIR = ".zig-cache/aot_diff_bins";
 
@@ -9,9 +9,16 @@ pub fn main() !void {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
+    // 子进程（php-interpreter → zig build-exe）需要完整父环境（HOME/PATH 等），
+    // 否则 Zig 无法定位全局缓存目录（AppDataDirUnavailable）。与 native_linker 的
+    // spawn 初始化保持同一口径。
+    var env_count: usize = 0;
+    while (std.c.environ[env_count] != null) : (env_count += 1) {}
+    const envp = std.c.environ[0..env_count :null];
+
     var threaded_io = std.Io.Threaded.init(allocator, .{
         .argv0 = .init(.{ .vector = &.{} }),
-        .environ = .{ .block = .{ .slice = &.{} } },
+        .environ = .{ .block = .{ .slice = @constCast(envp) } },
     });
     defer threaded_io.deinit();
     const io = threaded_io.io();
@@ -220,6 +227,15 @@ fn workerLoop(shared: anytype) void {
             continue;
         };
 
+        // golden 模式：存在同名 `.expected` 时以它为准（用于解释器尚未实现的语义，
+        // 例如 __destruct 时序；AOT 侧仍与 PHP 8.5.8 逐字对齐）。无 golden 时沿用
+        // 解释器 vs AOT 差分。
+        const expected_rel = std.fmt.allocPrint(arena, "{s}.expected", .{relative_path}) catch "";
+        const golden: ?[]const u8 = if (expected_rel.len == 0)
+            null
+        else
+            shared.cwd.readFileAlloc(shared.io, expected_rel, arena, .limited(16 * 1024 * 1024)) catch null;
+
         const interp_args = &[_][]const u8{ shared.interpreter_path, "--mode=tree", relative_path };
         const interp_result = runCommand(shared.allocator, shared.io, interp_args, shared.timeout_interp_ms) catch {
             shared.output_mutex.lockUncancelable(shared.io);
@@ -384,7 +400,8 @@ fn workerLoop(shared: anytype) void {
             continue;
         }
 
-        const ok = std.mem.eql(u8, interp_result.stdout, aot_result.stdout);
+        const expected_out = golden orelse interp_result.stdout;
+        const ok = std.mem.eql(u8, expected_out, aot_result.stdout);
         shared.output_mutex.lockUncancelable(shared.io);
         if (!ok) {
             if (is_xfail) {
@@ -392,7 +409,11 @@ fn workerLoop(shared: anytype) void {
                 _ = shared.xfailed.fetchAdd(1, .acq_rel);
             } else {
                 std.debug.print("FAIL (Output Mismatch)\n", .{});
-                std.debug.print("--- Interpreter Output ---\n{s}\n", .{interp_result.stdout});
+                if (golden != null) {
+                    std.debug.print("--- Expected Output ---\n{s}\n", .{expected_out});
+                } else {
+                    std.debug.print("--- Interpreter Output ---\n{s}\n", .{interp_result.stdout});
+                }
                 std.debug.print("--- AOT Output ---\n{s}\n", .{aot_result.stdout});
                 _ = shared.failed.fetchAdd(1, .acq_rel);
             }

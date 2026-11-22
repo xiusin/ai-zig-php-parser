@@ -1,0 +1,8 @@
+ctorx
+dtorx
+caught1:from-dtorx
+after1
+ctory
+dtory
+caught2:from-dtory
+after2

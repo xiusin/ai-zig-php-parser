@@ -171,7 +171,7 @@ flowchart TD
 | 优先级 | 建议 | 影响面 | 落地成本 |
 |---|---|---|---|
 | P1 | ~~统一 31 处 `// Cleanup` 发射点到统一 helper~~ | **本轮已完成**，见 8.3 | — |
-| P2 | 把 `p0/p1` 静态 require 链纳入 `zig build test-aot` 门禁 | 回归覆盖 | 低 |
+| P2 | ~~把 `p0/p1` 静态 require 链纳入 `zig build test-aot` 门禁~~ | **已完成**：`fixtures/aot_diff/regression`（静态 require 链 + 025 异常语义探针），见 `AOT-CODEGEN-025` 第 12 节 | 低 |
 | P2 | ~~`exc_cleanup.php` 6 处析构顺序差异另行立项~~ → **已立项并全部修复**：`AOT-CODEGEN-025_exc_cleanup析构语义差异立项_ce995c1.md`（D3 异常丢失 P0 / D2 异常期析构 P1 / D1 析构时机 P1） | 语义对齐 | 中 |
 
 ### 8.3 本轮「统一清理发射点」结果（P1 建议落地）
