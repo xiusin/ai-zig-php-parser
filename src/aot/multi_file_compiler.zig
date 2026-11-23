@@ -60,6 +60,10 @@ pub const MultiFileCompiler = struct {
     extra_compile_order: std.ArrayListUnmanaged([]const u8),
     /// ★AOT-CODEGEN-026：传给 NativeLinker 的动态 include 分派表
     dynamic_units: std.ArrayListUnmanaged(NativeLinkerMod.IncludeUnit),
+    /// ★AOT-CODEGEN-027：Composer 自动加载映射（类级静态加载；未找到 vendor 时为 null）
+    composer_autoload: ?ComposerAutoload,
+    /// ★AOT-CODEGEN-027：编译失败的可选文件（类级扩展候选）——避免每轮不动点重试
+    failed_files: std.StringHashMap(void),
 
     const Self = @This();
 
@@ -83,11 +87,15 @@ pub const MultiFileCompiler = struct {
             .dynamic_include_paths = std.StringHashMap(void).init(allocator),
             .extra_compile_order = .empty,
             .dynamic_units = .empty,
+            .composer_autoload = null,
+            .failed_files = std.StringHashMap(void).init(allocator),
         };
     }
 
     /// 清理
     pub fn deinit(self: *Self) void {
+        self.failed_files.deinit();
+        if (self.composer_autoload) |*ca| ca.deinit();
         self.dynamic_include_paths.deinit();
         self.extra_compile_order.deinit(self.allocator);
         self.dynamic_units.deinit(self.allocator);
@@ -131,7 +139,7 @@ pub const MultiFileCompiler = struct {
         // 2. 编译每个文件
         var files_compiled: usize = 0;
         for (compile_order, 0..) |file_path, file_idx| {
-            const success = try self.compileFile(file_path, file_idx);
+            const success = try self.compileFile(file_path, file_idx, false);
             if (!success) {
                 return MultiFileCompileResult{
                     .success = false,
@@ -210,6 +218,9 @@ pub const MultiFileCompiler = struct {
         }
 
         var next_idx: usize = self.compiled_files.count();
+        try self.loadComposerAutoload();
+        var class_seen = std.StringHashMap(void).init(self.allocator);
+        defer class_seen.deinit();
         while (true) {
             var pending: std.ArrayListUnmanaged([]const u8) = .empty;
             defer pending.deinit(self.allocator);
@@ -224,14 +235,12 @@ pub const MultiFileCompiler = struct {
                     try pending.append(self.allocator, cand);
                 }
             }
-            const has_uncompiled = self.compiled_files.count() < self.dependency_resolver.getFileCount();
-            if (pending.items.len == 0 and !has_uncompiled) break;
 
             var added_any = false;
             for (pending.items) |raw| {
                 if (self.compiled_files.contains(raw)) continue;
                 if (!try self.dependency_resolver.addExtraFile(raw)) continue;
-                if (!try self.compileFile(raw, next_idx)) continue;
+                if (!try self.compileFile(raw, next_idx, true)) continue;
                 next_idx += 1;
                 added_any = true;
                 try self.dynamic_include_paths.put(raw, {});
@@ -245,7 +254,7 @@ pub const MultiFileCompiler = struct {
             const dep_files = try self.dependency_resolver.getCompilationOrder();
             for (dep_files) |dep_path| {
                 if (self.compiled_files.contains(dep_path)) continue;
-                if (!try self.compileFile(dep_path, next_idx)) continue;
+                if (!try self.compileFile(dep_path, next_idx, true)) continue;
                 next_idx += 1;
                 added_any = true;
                 try self.extra_compile_order.append(self.allocator, dep_path);
@@ -253,12 +262,117 @@ pub const MultiFileCompiler = struct {
                     std.debug.print("  Static dependency unit: {s}\n", .{dep_path});
                 }
             }
+
+            // ★AOT-CODEGEN-027：类级静态加载——IR 静态类引用经 Composer 映射解析为
+            // 文件后递归入图；类由文件单元启动期 class_decl 登记，不依赖 ClassLoader。
+            if (self.composer_autoload) |*ca| {
+                var refs: std.ArrayListUnmanaged([]const u8) = .empty;
+                defer refs.deinit(self.allocator);
+                var cit = self.compiled_files.valueIterator();
+                while (cit.next()) |fr| {
+                    const module = fr.aot_compiler.ir_module orelse continue;
+                    try collectModuleClassRefs(module, &refs);
+                }
+                for (refs.items) |cls| {
+                    if (class_seen.contains(cls)) continue;
+                    try class_seen.put(cls, {});
+                    const file = (try ca.resolveClassFile(cls)) orelse continue;
+                    if (self.compiled_files.contains(file)) continue;
+                    const canon = self.canonicalPath(file, &path_buf) orelse continue;
+                    if (canon_seen.contains(canon)) continue;
+                    try canon_seen.put(try self.allocator.dupe(u8, canon), {});
+                    if (!try self.dependency_resolver.addExtraFile(file)) continue;
+                    if (!try self.compileFile(file, next_idx, true)) continue;
+                    next_idx += 1;
+                    added_any = true;
+                    try self.extra_compile_order.append(self.allocator, file);
+                    if (self.options.verbose) {
+                        std.debug.print("  Class unit: {s}  ({s})\n", .{ cls, file });
+                    }
+                }
+            }
             if (!added_any) break;
         }
     }
 
-    /// 编译单个文件
-    fn compileFile(self: *Self, file_path: []const u8, file_idx: usize) !bool {
+    /// ★AOT-CODEGEN-027：读取文本文件（失败返回 null，不产生诊断）。
+    fn readTextFileOrNull(self: *Self, path: []const u8) !?[]const u8 {
+        const f = self.cwd.openFile(self.io, path, .{}) catch return null;
+        defer f.close(self.io);
+        const st = f.stat(self.io) catch return null;
+        const buf = try self.allocator.alloc(u8, st.size);
+        const n = f.readPositionalAll(self.io, buf, 0) catch {
+            self.allocator.free(buf);
+            return null;
+        };
+        if (n != st.size) {
+            self.allocator.free(buf);
+            return null;
+        }
+        return buf;
+    }
+
+    /// ★AOT-CODEGEN-027：加载 Composer PSR-4/classmap（入口目录优先，回退 cwd）。
+    fn loadComposerAutoload(self: *Self) !void {
+        if (self.composer_autoload != null) return;
+        const entry_dir = std.fs.path.dirname(self.options.input_file) orelse ".";
+        const from_entry = try std.fs.path.join(self.allocator, &.{ entry_dir, "vendor", "composer" });
+        defer self.allocator.free(from_entry);
+        var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        var composer_dir: ?[]const u8 = null;
+        if (self.canonicalPath(from_entry, &buf)) |c| composer_dir = c;
+        var cwd_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        if (composer_dir == null) {
+            if (self.canonicalPath("vendor/composer", &cwd_buf)) |c| composer_dir = c;
+        }
+        const dir = composer_dir orelse return;
+        const dir_owned = try self.allocator.dupe(u8, dir);
+        defer self.allocator.free(dir_owned);
+
+        var ca = ComposerAutoload.init(self.allocator);
+        errdefer ca.deinit();
+
+        const psr4_path = try std.fs.path.join(self.allocator, &.{ dir_owned, "autoload_psr4.php" });
+        defer self.allocator.free(psr4_path);
+        if (try self.readTextFileOrNull(psr4_path)) |src| {
+            defer self.allocator.free(src);
+            try caParseAutoloadMap(self.allocator, src, dir_owned, &ca, true);
+        }
+        const cm_path = try std.fs.path.join(self.allocator, &.{ dir_owned, "autoload_classmap.php" });
+        defer self.allocator.free(cm_path);
+        if (try self.readTextFileOrNull(cm_path)) |src| {
+            defer self.allocator.free(src);
+            try caParseAutoloadMap(self.allocator, src, dir_owned, &ca, false);
+        }
+        if (ca.prefixes.items.len == 0 and ca.classmap.count() == 0) {
+            ca.deinit();
+            return;
+        }
+        if (self.options.verbose) {
+            std.debug.print("  Composer autoload: {d} PSR-4 prefixes, {d} classmap\n", .{ ca.prefixes.items.len, ca.classmap.count() });
+        }
+        self.composer_autoload = ca;
+    }
+
+    /// 编译单个文件（可选文件失败仅告警并跳过，避免类级扩展被单个不支持的语法阻断）。
+    fn compileFile(self: *Self, file_path: []const u8, file_idx: usize, optional: bool) !bool {
+        if (self.compiled_files.contains(file_path)) return true;
+        if (self.failed_files.contains(file_path)) return false;
+        const ok = try self.compileFileImpl(file_path, file_idx, optional);
+        if (!ok) try self.failed_files.put(file_path, {});
+        return ok;
+    }
+
+    /// ★AOT-CODEGEN-027：可选文件（类级扩展）的诊断降级为 warning，避免单个不支持的文件阻断构建。
+    fn reportFileDiag(self: *Self, optional: bool, file_path: []const u8, comptime fmt: []const u8, args: anytype) void {
+        if (optional) {
+            self.diagnostics.reportWarning(.{ .file = file_path }, fmt, args);
+        } else {
+            self.reportFileDiag(optional, file_path, fmt, args);
+        }
+    }
+
+    fn compileFileImpl(self: *Self, file_path: []const u8, file_idx: usize, optional: bool) !bool {
         if (self.options.verbose) {
             std.debug.print("  Compiling: {s}\n", .{file_path});
         }
@@ -271,8 +385,7 @@ pub const MultiFileCompiler = struct {
         // 获取文件节点
         const file_node = self.dependency_resolver.getFileNode(file_path);
         if (file_node == null) {
-            self.diagnostics.reportError(
-                .{ .file = file_path },
+            self.reportFileDiag(optional, file_path,
                 "file not found in dependency graph",
                 .{},
             );
@@ -281,8 +394,7 @@ pub const MultiFileCompiler = struct {
 
         // 获取源码
         const source = file_node.?.source orelse {
-            self.diagnostics.reportError(
-                .{ .file = file_path },
+            self.reportFileDiag(optional, file_path,
                 "source not loaded",
                 .{},
             );
@@ -308,8 +420,7 @@ pub const MultiFileCompiler = struct {
         defer p.deinit();
 
         const root_index = p.parse() catch |err| {
-            self.diagnostics.reportError(
-                .{ .file = file_path },
+            self.reportFileDiag(optional, file_path,
                 "parsing failed: {s}",
                 .{@errorName(err)},
             );
@@ -324,8 +435,7 @@ pub const MultiFileCompiler = struct {
         for (context.errors.items) |err_item| {
             if (err_item.is_deprecated) continue;
             parse_error_count += 1;
-            self.diagnostics.reportError(
-                .{ .file = file_path },
+            self.reportFileDiag(optional, file_path,
                 "parse error: {s}",
                 .{err_item.msg},
             );
@@ -364,8 +474,7 @@ pub const MultiFileCompiler = struct {
 
         // 只编译到 IR，不生成可执行文件
         const module_opt = aot_compiler.compileToIR() catch |err| {
-            self.diagnostics.reportError(
-                .{ .file = file_path },
+            self.reportFileDiag(optional, file_path,
                 "compilation failed: {s}",
                 .{@errorName(err)},
             );
@@ -375,8 +484,7 @@ pub const MultiFileCompiler = struct {
         };
 
         if (module_opt == null) {
-            self.diagnostics.reportError(
-                .{ .file = file_path },
+            self.reportFileDiag(optional, file_path,
                 "compilation returned null module",
                 .{},
             );
@@ -1074,3 +1182,253 @@ pub const MultiFileCompiler = struct {
         try linker.compileToExecutable(zig_code, output_path);
     }
 };
+
+// ============================================================================
+// ★AOT-CODEGEN-027：Composer 自动加载映射（类级静态加载）
+//   编译期解析 vendor/composer/autoload_psr4.php + autoload_classmap.php，
+//   把 IR 中静态引用的类名解析为文件，递归并入多文件编译图。
+//   运行期类由各文件单元的 class_decl 在启动期登记，无需 ClassLoader 参与。
+// ============================================================================
+
+/// ★AOT-CODEGEN-027：收集模块中可静态解析的类引用
+/// （new / 静态调用 / 静态属性 / 继承关系）。instanceof 的类名是运行期寄存器，不参与。
+fn collectModuleClassRefs(module: *const IR.Module, out: *std.ArrayListUnmanaged([]const u8)) !void {
+    for (module.types.items) |td| {
+        if (td.parent) |p| try out.append(module.allocator, p);
+        for (td.interfaces) |i| try out.append(module.allocator, i);
+        for (td.traits) |t| try out.append(module.allocator, t);
+    }
+    for (module.functions.items) |func| {
+        for (func.blocks.items) |block| {
+            for (block.instructions.items) |inst| {
+                switch (inst.op) {
+                    .new_object => |op| try out.append(module.allocator, op.class_name),
+                    .new_alloc => |op| try out.append(module.allocator, op.class_name),
+                    .static_method_call => |op| try out.append(module.allocator, op.class_name),
+                    .static_property_get => |op| try out.append(module.allocator, op.class_name),
+                    .static_property_set => |op| try out.append(module.allocator, op.class_name),
+                    else => {},
+                }
+            }
+        }
+    }
+}
+
+const ComposerPsr4Prefix = struct {
+    prefix: []const u8,
+    dirs: []const []const u8,
+};
+
+const ComposerAutoload = struct {
+    allocator: Allocator,
+    prefixes: std.ArrayListUnmanaged(ComposerPsr4Prefix) = .empty,
+    classmap: std.StringHashMap([]const u8),
+
+    fn init(allocator: Allocator) ComposerAutoload {
+        return .{ .allocator = allocator, .classmap = std.StringHashMap([]const u8).init(allocator) };
+    }
+
+    fn deinit(self: *ComposerAutoload) void {
+        for (self.prefixes.items) |p| {
+            self.allocator.free(p.prefix);
+            for (p.dirs) |d| self.allocator.free(d);
+            self.allocator.free(p.dirs);
+        }
+        self.prefixes.deinit(self.allocator);
+        var it = self.classmap.iterator();
+        while (it.next()) |e| {
+            self.allocator.free(e.key_ptr.*);
+            self.allocator.free(e.value_ptr.*);
+        }
+        self.classmap.deinit();
+    }
+
+    /// 类名 → 文件（classmap 优先；PSR-4 取最长前缀）。返回值归 self 所有。
+    fn resolveClassFile(self: *ComposerAutoload, class_name_raw: []const u8) !?[]const u8 {
+        var class_name = class_name_raw;
+        while (class_name.len > 0 and class_name[0] == '\\') class_name = class_name[1..];
+        if (class_name.len == 0) return null;
+        if (self.classmap.get(class_name)) |p| return p;
+
+        var best: ?ComposerPsr4Prefix = null;
+        for (self.prefixes.items) |p| {
+            if (class_name.len < p.prefix.len) continue;
+            if (!std.mem.eql(u8, class_name[0..p.prefix.len], p.prefix)) continue;
+            if (best == null or p.prefix.len > best.?.prefix.len) best = p;
+        }
+        const bp = best orelse return null;
+        const rel = class_name[bp.prefix.len..];
+        for (bp.dirs) |dir| {
+            const path = try std.fmt.allocPrint(self.allocator, "{s}/{s}.php", .{ dir, rel });
+            // `\` → `/`（PSR-4 命名空间分隔符）
+            for (path[dir.len + 1 ..]) |*ch| {
+                if (ch.* == '\\') ch.* = '/';
+            }
+            return path; // 调用方负责存在性校验（不存在则丢弃）
+        }
+        return null;
+    }
+};
+
+const CaPathCtx = struct {
+    vendor_dir: []const u8,
+    base_dir: []const u8,
+    composer_dir: []const u8,
+};
+
+fn caSkipWs(src: []const u8, start: usize) usize {
+    var i = start;
+    while (i < src.len) : (i += 1) {
+        switch (src[i]) {
+            ' ', '\t', '\r', '\n' => {},
+            else => break,
+        }
+    }
+    return i;
+}
+
+/// 解析 PHP 单引号字符串（处理 `\\` 与 `\'`）。
+fn caParseQuoted(src: []const u8, start: usize, allocator: Allocator) !?struct { value: []const u8, next: usize } {
+    if (start >= src.len or src[start] != '\'') return null;
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    var i = start + 1;
+    while (i < src.len) : (i += 1) {
+        const ch = src[i];
+        if (ch == '\\' and i + 1 < src.len) {
+            const nxt = src[i + 1];
+            if (nxt == '\\' or nxt == '\'') {
+                try out.append(allocator, nxt);
+                i += 1;
+                continue;
+            }
+        }
+        if (ch == '\'') {
+            return .{ .value = try out.toOwnedSlice(allocator), .next = i + 1 };
+        }
+        try out.append(allocator, ch);
+    }
+    out.deinit(allocator);
+    return null;
+}
+
+/// 解析 Composer 路径表达式：`$vendorDir . '/x' . '/y.php'` / `__DIR__` / 字符串字面量。
+fn caEvalPathExpr(src: []const u8, start: usize, ctx: CaPathCtx, allocator: Allocator) !?struct { value: []const u8, next: usize } {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    var i = start;
+    var expect_term = true;
+    while (true) {
+        i = caSkipWs(src, i);
+        if (expect_term) {
+            if (std.mem.startsWith(u8, src[i..], "$vendorDir")) {
+                try out.appendSlice(allocator, ctx.vendor_dir);
+                i += "$vendorDir".len;
+            } else if (std.mem.startsWith(u8, src[i..], "$baseDir")) {
+                try out.appendSlice(allocator, ctx.base_dir);
+                i += "$baseDir".len;
+            } else if (std.mem.startsWith(u8, src[i..], "__DIR__")) {
+                try out.appendSlice(allocator, ctx.composer_dir);
+                i += "__DIR__".len;
+            } else if (i < src.len and src[i] == '\'') {
+                const q = (try caParseQuoted(src, i, allocator)) orelse {
+                    out.deinit(allocator);
+                    return null;
+                };
+                defer allocator.free(q.value);
+                try out.appendSlice(allocator, q.value);
+                i = q.next;
+            } else {
+                out.deinit(allocator);
+                return null;
+            }
+            expect_term = false;
+        } else if (i < src.len and src[i] == '.') {
+            i += 1;
+            expect_term = true;
+        } else break;
+    }
+    return .{ .value = try out.toOwnedSlice(allocator), .next = i };
+}
+
+/// 解析 `array(<path>, <path>, ...)`。
+fn caParseDirArray(src: []const u8, start: usize, ctx: CaPathCtx, allocator: Allocator) !?struct { dirs: []const []const u8, next: usize } {
+    var i = caSkipWs(src, start);
+    if (!std.mem.startsWith(u8, src[i..], "array")) return null;
+    i += "array".len;
+    i = caSkipWs(src, i);
+    if (i >= src.len or src[i] != '(') return null;
+    i += 1;
+    var dirs: std.ArrayListUnmanaged([]const u8) = .empty;
+    while (true) {
+        i = caSkipWs(src, i);
+        if (i < src.len and src[i] == ')') {
+            i += 1;
+            break;
+        }
+        const p = (try caEvalPathExpr(src, i, ctx, allocator)) orelse {
+            for (dirs.items) |d| allocator.free(d);
+            dirs.deinit(allocator);
+            return null;
+        };
+        try dirs.append(allocator, p.value);
+        i = caSkipWs(src, p.next);
+        if (i < src.len and src[i] == ',') i += 1;
+    }
+    return .{ .dirs = try dirs.toOwnedSlice(allocator), .next = i };
+}
+
+/// 解析 Composer 生成的 `return array('key' => expr, ...)` 文件。
+fn caParseAutoloadMap(allocator: Allocator, src: []const u8, composer_dir: []const u8, out: *ComposerAutoload, is_psr4: bool) !void {
+    const vendor_dir = std.fs.path.dirname(composer_dir) orelse composer_dir;
+    const ctx = CaPathCtx{
+        .vendor_dir = vendor_dir,
+        .base_dir = std.fs.path.dirname(vendor_dir) orelse vendor_dir,
+        .composer_dir = composer_dir,
+    };
+    const marker = "return array";
+    const mi = std.mem.indexOf(u8, src, marker) orelse return;
+    var i = caSkipWs(src, mi + marker.len);
+    if (i >= src.len or src[i] != '(') return;
+    i += 1;
+    while (true) {
+        i = caSkipWs(src, i);
+        if (i >= src.len or src[i] == ')') break;
+        if (src[i] == ',') {
+            i += 1;
+            continue;
+        }
+        const key = (try caParseQuoted(src, i, allocator)) orelse return;
+        i = caSkipWs(src, key.next);
+        if (!std.mem.startsWith(u8, src[i..], "=>")) {
+            allocator.free(key.value);
+            return;
+        }
+        i = caSkipWs(src, i + 2);
+        if (is_psr4) {
+            if (std.mem.startsWith(u8, src[i..], "array")) {
+                const arr = (try caParseDirArray(src, i, ctx, allocator)) orelse {
+                    allocator.free(key.value);
+                    return;
+                };
+                try out.prefixes.append(allocator, .{ .prefix = key.value, .dirs = arr.dirs });
+                i = arr.next;
+            } else {
+                const p = (try caEvalPathExpr(src, i, ctx, allocator)) orelse {
+                    allocator.free(key.value);
+                    return;
+                };
+                const dirs = try allocator.alloc([]const u8, 1);
+                dirs[0] = p.value;
+                try out.prefixes.append(allocator, .{ .prefix = key.value, .dirs = dirs });
+                i = p.next;
+            }
+        } else {
+            const p = (try caEvalPathExpr(src, i, ctx, allocator)) orelse {
+                allocator.free(key.value);
+                return;
+            };
+            try out.classmap.put(key.value, p.value);
+            i = p.next;
+        }
+    }
+}
+

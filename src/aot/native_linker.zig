@@ -8935,13 +8935,34 @@ pub const NativeLinker = struct {
         processed: *std.AutoHashMap(usize, void),
         loop_label_counter: *u32,
         indent: []const u8,
-    ) !void {
-        const t = cond_blk.terminator orelse return;
-        if (t != .cond_br) return;
+    ) !bool {
+        const t = cond_blk.terminator orelse return false;
+        if (t != .cond_br) return false;
         // 仅收口「假边=外层共享延续」形态；其它形态（真实 else 臂）保持既有行为。
-        if (shared_else) |se| {
-            if (t.cond_br.else_block != se) return;
-        } else return;
+        const se = shared_else orelse return false;
+        var else_merge_blk: ?*const IR.BasicBlock = null;
+        var else_merge_idx: ?usize = null;
+        if (t.cond_br.else_block != se) {
+            // ★AOT-CODEGEN-027：elseif 链的假边常是「仅含 PHI 的合并块 → br 外层共享延续」，
+            //   而非延续块本身（DatePoint::__construct 的 elseif）。该形态只需就地发射真臂，
+            //   并把合并块 PHI 的两条入边分别落到 if 前/if 内，块本身标 processed。
+            var emi: ?usize = null;
+            for (0..func.blocks.items.len) |gbi2| {
+                if (func.blocks.items[gbi2] == t.cond_br.else_block) {
+                    emi = gbi2;
+                    break;
+                }
+            }
+            const em_idx = emi orelse return false;
+            const em_blk = func.blocks.items[em_idx];
+            for (em_blk.instructions.items) |inst_em| {
+                if (inst_em.op != .phi) return false;
+            }
+            const em_t = em_blk.terminator orelse return false;
+            if (em_t != .br or em_t.br != se) return false;
+            else_merge_blk = em_blk;
+            else_merge_idx = em_idx;
+        }
         var then_i: ?usize = null;
         for (0..func.blocks.items.len) |gbi| {
             if (func.blocks.items[gbi] == t.cond_br.then_block) {
@@ -8949,12 +8970,40 @@ pub const NativeLinker = struct {
                 break;
             }
         }
-        const ti = then_i orelse return;
+        const ti = then_i orelse return false;
+        // 合并块 PHI 的「未走真臂」入边（来自 cond 块）先落结果，再进 if。
+        if (else_merge_blk) |em_blk| {
+            for (em_blk.instructions.items) |inst_em| {
+                if (inst_em.op != .phi) continue;
+                const res = inst_em.result orelse continue;
+                for (inst_em.op.phi.incoming) |inc| {
+                    if (inc.block == cond_blk or std.mem.eql(u8, inc.block.label, cond_blk.label)) {
+                        try self.writePtrAwareAssign(writer, indent, res.id, inc.value.id);
+                        break;
+                    }
+                }
+            }
+            if (else_merge_idx) |em_idx| try processed.put(em_idx, {});
+        }
         try writer.print("{s}if (", .{indent});
         try self.writeConditionExpr(writer, t.cond_br.cond.id, t.cond_br.cond.type_);
         try writer.print(") {{\n", .{});
         try self.generateLabelDrivenBlockRange(writer, func, ti, ti + 1, cleanup_regs, processed, loop_label_counter, indent);
+        // 真臂入边在臂内落结果（与 if 前的未走真臂入边共同组成合并块 PHI）。
+        if (else_merge_blk) |em_blk| {
+            for (em_blk.instructions.items) |inst_em| {
+                if (inst_em.op != .phi) continue;
+                const res = inst_em.result orelse continue;
+                for (inst_em.op.phi.incoming) |inc| {
+                    if (inc.block == t.cond_br.then_block or std.mem.eql(u8, inc.block.label, t.cond_br.then_block.label)) {
+                        try self.writePtrAwareAssign(writer, indent, res.id, inc.value.id);
+                        break;
+                    }
+                }
+            }
+        }
         try writer.print("{s}}}\n", .{indent});
+        return true;
     }
 
     /// ★AOT-CODEGEN-012 验收（F-2b）：臂内嵌套 **if-with-else** 的内联发射。
@@ -9291,6 +9340,9 @@ pub const NativeLinker = struct {
 
             const block = func.blocks.items[i];
             const label = block.label;
+            if (std.mem.eql(u8, func.name, "Symfony\\Component\\Clock\\DatePoint::__construct")) {
+                std.debug.print("DBGW {s} i={d} term={s}\n", .{ label, i, if (block.terminator) |t| @tagName(std.meta.activeTag(t)) else "none" });
+            }
             // ★P2 生成码瘦身：基本块入口复位位置去重哨兵（块内线性路径去重才安全）
             self.resetSourceLocDedup();
 
@@ -10011,7 +10063,9 @@ pub const NativeLinker = struct {
                                                                     }
                                                                     if (me_blk.terminator) |me_t| {
                                                                         switch (me_t) {
-                                                                            .cond_br => try self.emitGuardedThenArm(writer, func, me_blk, if (nested_else_idx) |nei_g| func.blocks.items[nei_g] else null, cleanup_regs, processed, loop_label_counter, gor_indent),
+                                                                            .cond_br => {
+                                                                                _ = try self.emitGuardedThenArm(writer, func, me_blk, if (nested_else_idx) |nei_g| func.blocks.items[nei_g] else null, cleanup_regs, processed, loop_label_counter, gor_indent);
+                                                                            },
                                                                             .throw => |tr_me| try self.writeThrowTerminator(writer, tr_me, cleanup_regs, gor_indent),
                                                                             .br => |br_me| try self.materializeEdgePhi(writer, br_me, me_blk, gor_indent),
                                                                             else => {},
@@ -10228,7 +10282,7 @@ pub const NativeLinker = struct {
                                                             .cond_br => {
                                                                 // AOT-CODEGEN-026：臂尾 elseif 链——假边落外层共享
                                                                 // 延续，真臂就地守卫生成（旧代码整体静默）。
-                                                                try self.emitGuardedThenArm(writer, func, gtb_fb, if (nested_else_idx) |nei_g| func.blocks.items[nei_g] else null, cleanup_regs, processed, loop_label_counter, fb_indent);
+                                                                _ = try self.emitGuardedThenArm(writer, func, gtb_fb, if (nested_else_idx) |nei_g| func.blocks.items[nei_g] else null, cleanup_regs, processed, loop_label_counter, fb_indent);
                                                             },
                                                             else => {},
                                                         }
@@ -10255,7 +10309,7 @@ pub const NativeLinker = struct {
                                                             .cond_br => {
                                                                 // AOT-CODEGEN-026：else 块即 elseif 链头（如
                                                                 // `elseif (!headers_sent()) { … }`），真臂就地守卫发射。
-                                                                try self.emitGuardedThenArm(writer, func, geb_fb, if (nested_else_idx) |nei_g| func.blocks.items[nei_g] else null, cleanup_regs, processed, loop_label_counter, fb_indent);
+                                                                _ = try self.emitGuardedThenArm(writer, func, geb_fb, if (nested_else_idx) |nei_g| func.blocks.items[nei_g] else null, cleanup_regs, processed, loop_label_counter, fb_indent);
                                                             },
                                                             else => {},
                                                         }
@@ -11765,7 +11819,13 @@ pub const NativeLinker = struct {
                                                                 if (conv6) merge_bi = ei6;
                                                             }
                                                         } else {
-                                                        try self.generateLabelDrivenBlockRange(writer, func, nti, end_idx, cleanup_regs, processed, loop_label_counter, body_indent);
+                                                        // ★AOT-CODEGEN-027：臂内嵌套 cond_br 的块常乱序排在
+                                                        //   end_idx 之后（DatePoint::__construct 的 elseif：
+                                                        //   nti=42、end=14）⇒ 旧代码以 end_idx 为界得到空区间，
+                                                        //   真臂永不处理。乱序时改用全函数范围，已处理块由
+                                                        //   processed 去重。
+                                                        const nti_end = if (nti >= end_idx) func.blocks.items.len else end_idx;
+                                                        try self.generateLabelDrivenBlockRange(writer, func, nti, nti_end, cleanup_regs, processed, loop_label_counter, body_indent);
                                                         }
                                                     }
                                                 }
@@ -11994,8 +12054,17 @@ pub const NativeLinker = struct {
                                 // ret/throw 终止，如 `return $x ?? throw ...`）：
                                 // 先按当前 cond_br 源块消解，再发射终止符。
                                 try self.emitBlockInlinedWithPhiFrom(writer, else_blk, block, body_indent);
+                                // ★AOT-CODEGEN-027：elseif 链的「PHI-only 合并块 → 外层 merge」假边
+                                //   就地守卫真臂（DatePoint::__construct 的 elseif）。旧 switch 的
+                                //   .cond_br 分支只处理嵌套 if 两臂形态，此类真臂会整体丢失。
+                                var else_cond_guarded = false;
+                                if (else_blk.terminator != null and else_blk.terminator.? == .cond_br) {
+                                    // 外层共享延续 = 本 cond_br 的 else 边（merge 可能尚未解析出 merge_bi）。
+                                    else_cond_guarded = try self.emitGuardedThenArm(writer, func, else_blk, cond_br_data.else_block, cleanup_regs, processed, loop_label_counter, body_indent);
+                                }
                                 // 查找 merge 块或处理 ret 终止符
-                                if (else_blk.terminator) |t| {
+                                if (else_blk.terminator) |t| else_sw: {
+                                    if (else_cond_guarded) break :else_sw;
                                     switch (t) {
                                         .br => {
                                             for (0..func.blocks.items.len) |blk_i| {
@@ -12101,6 +12170,7 @@ pub const NativeLinker = struct {
                                             }
                                         },
                                         .cond_br => |nested_cb| {
+                                            if (else_cond_guarded) break :else_sw;
                                             // else 块有嵌套 cond_br，递归处理嵌套块
                                             // 修复：之前用 generateLabelDrivenBlockRange(ei+1, end_idx)
                                             // 会处理所有剩余块，包括外层 merge 块
@@ -12741,7 +12811,13 @@ pub const NativeLinker = struct {
                                                             }
                                                             try writer.print("{s}}}\n", .{body_indent});
                                                         } else {
-                                                        try self.generateLabelDrivenBlockRange(writer, func, nti, end_idx, cleanup_regs, processed, loop_label_counter, body_indent);
+                                                        // ★AOT-CODEGEN-027：臂内嵌套 cond_br 的块常乱序排在
+                                                        //   end_idx 之后（DatePoint::__construct 的 elseif：
+                                                        //   nti=42、end=14）⇒ 旧代码以 end_idx 为界得到空区间，
+                                                        //   真臂永不处理。乱序时改用全函数范围，已处理块由
+                                                        //   processed 去重。
+                                                        const nti_end = if (nti >= end_idx) func.blocks.items.len else end_idx;
+                                                        try self.generateLabelDrivenBlockRange(writer, func, nti, nti_end, cleanup_regs, processed, loop_label_counter, body_indent);
                                                         }
                                                     }
                                                 }
