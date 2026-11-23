@@ -261,6 +261,9 @@ pub fn main(init: std.process.Init.Minimal) !void {
         } else if (std.mem.eql(u8, arg, "--no-preempt")) {
             // ★M3-2（D6=A）：关闭 go 程序的抢占安全点插桩（默认开）。
             aot_options.preempt = false;
+        } else if (std.mem.eql(u8, arg, "--class-static-load")) {
+            // ★AOT-CODEGEN-027：类级静态加载（Composer PSR-4/classmap）。
+            aot_options.class_static_load = true;
         } else if (std.mem.eql(u8, arg, "--no-debug-info")) {
             aot_options.debug_info = false;
         } else if (std.mem.eql(u8, arg, "--no-link")) {

@@ -173,6 +173,10 @@ pub const CompileOptions = struct {
     anon_class_id_base: u32 = 0,
     /// ★P0 include/require 静态闭环：多文件模式由合并期改写单元调用
     multi_file_aot: bool = false,
+    /// ★AOT-CODEGEN-027：类级静态加载（解析 Composer PSR-4/classmap 并把静态类引用
+    ///   的文件递归并入编译图）。默认关闭：全量传递闭包的文件数与编译耗时显著，
+    ///   由 `--class-static-load` 显式开启。
+    class_static_load: bool = false,
 
     /// Get the output file path, deriving from input if not specified
     pub fn getOutputPath(self: *const CompileOptions, allocator: Allocator) ![]const u8 {

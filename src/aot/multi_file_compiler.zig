@@ -283,6 +283,21 @@ pub const MultiFileCompiler = struct {
                     try canon_seen.put(try self.allocator.dupe(u8, canon), {});
                     if (!try self.dependency_resolver.addExtraFile(file)) continue;
                     if (!try self.compileFile(file, next_idx, true)) continue;
+                    // ★AOT-CODEGEN-027：AST-direct 无法完整降级的类文件在入图前剔除。
+                    if (self.compiled_files.get(file)) |fr_cls| {
+                        if (fr_cls.aot_compiler.ir_module) |m_cls| {
+                            if (!self.astDirectLowerable(m_cls)) {
+                                const removed = self.compiled_files.fetchRemove(file).?;
+                                removed.value.aot_compiler.deinit();
+                                self.allocator.destroy(removed.value.aot_compiler);
+                                try self.failed_files.put(file, {});
+                                if (self.options.verbose) {
+                                    std.debug.print("  Skip non-lowerable class unit: {s}\n", .{file});
+                                }
+                                continue;
+                            }
+                        }
+                    }
                     next_idx += 1;
                     added_any = true;
                     try self.extra_compile_order.append(self.allocator, file);
@@ -314,6 +329,7 @@ pub const MultiFileCompiler = struct {
 
     /// ★AOT-CODEGEN-027：加载 Composer PSR-4/classmap（入口目录优先，回退 cwd）。
     fn loadComposerAutoload(self: *Self) !void {
+        if (!self.options.class_static_load) return;
         if (self.composer_autoload != null) return;
         const entry_dir = std.fs.path.dirname(self.options.input_file) orelse ".";
         const from_entry = try std.fs.path.join(self.allocator, &.{ entry_dir, "vendor", "composer" });
@@ -352,6 +368,25 @@ pub const MultiFileCompiler = struct {
             std.debug.print("  Composer autoload: {d} PSR-4 prefixes, {d} classmap\n", .{ ca.prefixes.items.len, ca.classmap.count() });
         }
         self.composer_autoload = ca;
+    }
+
+    /// ★AOT-CODEGEN-027：可选文件「AST-direct 可降级」预检。
+    ///   单个 walker 缺口不应阻断整个 Laravel 构建：类级扩展文件若无法完整降级，
+    ///   在入图前剔除（运行期该文件单元不存在；仅在真正用到其类时表现为未加载）。
+    fn astDirectLowerable(self: *Self, module: *const IR.Module) bool {
+        const target = Target{
+            .arch = @enumFromInt(@intFromEnum(self.options.target.arch)),
+            .os = @enumFromInt(@intFromEnum(self.options.target.os)),
+            .abi = @enumFromInt(@intFromEnum(self.options.target.abi)),
+        };
+        var linker = NativeLinker.init(self.allocator, .{
+            .target = target,
+            .optimize_level = @as(OptimizeLevel, @enumFromInt(@intFromEnum(self.options.optimize_level))),
+            .static_link = self.options.static_link,
+            .preempt = self.options.preempt,
+        }, self.diagnostics) catch return true;
+        defer linker.deinit();
+        return linker.canLowerModule(module);
     }
 
     /// 编译单个文件（可选文件失败仅告警并跳过，避免类级扩展被单个不支持的语法阻断）。

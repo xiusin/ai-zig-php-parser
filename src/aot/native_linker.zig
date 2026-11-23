@@ -8170,6 +8170,37 @@ pub const NativeLinker = struct {
     // - 新方案从块标签重建控制流 → 简单且可靠
     // ========================================================================
 
+    /// ★AOT-CODEGEN-027：AST-direct 可降级预检（只跑块行走/发射路径，产物丢弃）。
+    ///   返回 false ＝ 存在无法完整降级的函数（walker 缺口）。调用方可据此剔除可选文件，
+    ///   避免单个框架文件的控制流形态阻断整个多文件构建。
+    pub fn canLowerModule(self: *Self, module: *const IR.Module) bool {
+        var code: std.ArrayList(u8) = .empty;
+        defer code.deinit(self.allocator);
+        var writer = ListWriter{ .list = &code, .allocator = self.allocator };
+        var alloca_regs = std.AutoHashMap(usize, void).init(self.allocator);
+        defer alloca_regs.deinit();
+        for (module.functions.items) |func| {
+            var has_do_while = false;
+            var has_switch = false;
+            var has_match = false;
+            var has_exception_handler = false;
+            for (func.blocks.items) |block| {
+                if (std.mem.indexOf(u8, block.label, "do_while") != null) has_do_while = true;
+                if (std.mem.indexOf(u8, block.label, "switch") != null) has_switch = true;
+                if (std.mem.indexOf(u8, block.label, "match") != null) has_match = true;
+                if (block.exception_handler != null) has_exception_handler = true;
+            }
+            // 与 generateFunction 的 AST-direct 门控保持一致：状态机函数不参与预检。
+            if (func.has_multi_level_break or has_do_while or has_switch or has_match or has_exception_handler) continue;
+            self.return_generated = false;
+            self.break_generated = false;
+            const ok = self.tryGenerateFromLabels(&writer, func, &.{}, &alloca_regs) catch return true;
+            if (!ok) return false;
+            code.clearRetainingCapacity();
+        }
+        return true;
+    }
+
     /// 标签驱动的结构化代码生成入口
     fn tryGenerateFromLabels(
         self: *Self,
@@ -8178,6 +8209,7 @@ pub const NativeLinker = struct {
         cleanup_regs: []const usize,
         alloca_regs: *const std.AutoHashMap(usize, void),
     ) !bool {
+        std.debug.print("ASTF {s}\n", .{func.name});
         // 保存上下文
         const prev_alloca_regs = self.current_alloca_regs;
         self.current_alloca_regs = alloca_regs;
@@ -8198,6 +8230,17 @@ pub const NativeLinker = struct {
         const prev_shared_cleanup = self.current_shared_cleanup_id;
         self.current_shared_cleanup_id = null;
         defer self.current_shared_cleanup_id = prev_shared_cleanup;
+        // ★AOT-CODEGEN-027：循环上下文必须按函数复位——上一函数的 current_loop_label /
+        //   current_loop_cond_block 泄漏会让本函数的 foreach/while 回边判定误命中，
+        //   造成循环块被反复展开（生成码无限增长直至 OOM）。
+        const prev_loop_label = self.current_loop_label;
+        const prev_loop_cond_block = self.current_loop_cond_block;
+        self.current_loop_label = null;
+        self.current_loop_cond_block = null;
+        defer {
+            self.current_loop_label = prev_loop_label;
+            self.current_loop_cond_block = prev_loop_cond_block;
+        }
 
         // 注意：不保存/恢复 return_generated，让调用者根据返回值判断是否需要 fallback return
 
