@@ -4980,7 +4980,7 @@ pub const NativeLinker = struct {
         .{ "get_called_class", bi(.{ .runtime_name = "php_get_called_class_name", .needs_allocator = false }) },
         .{ "class_implements", bi(.{ .runtime_name = "php_class_implements", .needs_allocator = true }) },
         .{ "serialize", bi(.{ .runtime_name = "php_serialize", .needs_allocator = true }) },
-        .{ "unserialize", bi(.{ .runtime_name = "php_unserialize", .needs_allocator = true }) },
+        .{ "unserialize", bi(.{ .runtime_name = "php_unserialize", .needs_allocator = true, .handler_params = 2, .optional_defaults = &.{"runtime.Value.initNull()"} }) },
         .{ "json_encode", bi(.{ .runtime_name = "php_json_encode", .needs_allocator = true }) },
         .{ "json_decode", bi(.{ .runtime_name = "php_json_decode", .needs_allocator = true }) },
         .{ "json_last_error", bi(.{ .runtime_name = "php_json_last_error", .needs_allocator = false, .may_raise = false }) },
@@ -10606,7 +10606,57 @@ fn codeBracesBalanced(src: []const u8) bool {
                                         // 不符保持旧行为（不发射）。
                                         if (!try self.emitSpilledNestedIfMerge(writer, func, eb, eb_cb, nei, nei + 1, if (self.current_loop_cond_block) |eci| func.blocks.items[eci] else null, null, end_idx, cleanup_regs, processed, loop_label_counter, self.current_loop_label orelse "", then_indent)) {
                                             // F-2b（AOT-CODEGEN-012 验收）：else 臂内嵌套 if-with-else 原位发射。
-                                            _ = try self.emitNestedIfElseInline(writer, func, eb_cb, nei, end_idx, if (self.current_loop_cond_block) |eci| func.blocks.items[eci] else null, null, cleanup_regs, processed, loop_label_counter, self.current_loop_label orelse "", then_indent);
+                                            const inlined = try self.emitNestedIfElseInline(writer, func, eb_cb, nei, end_idx, if (self.current_loop_cond_block) |eci| func.blocks.items[eci] else null, null, cleanup_regs, processed, loop_label_counter, self.current_loop_label orelse "", then_indent);
+                                            if (!inlined) {
+                                                // 回退：嵌套 if 的 then/else 块可能排在 merge 之后
+                                                // （IR 生成器先创建外层 if_merge，再递归创建嵌套块），
+                                                // emitNestedIfElseInline 的 mv > ev 假设不成立。
+                                                // 用 generateLabelDrivenBlockRange 处理，扩展搜索范围
+                                                // 以包含 merge 之后的嵌套块。
+                                                const nested_walk_end = blk: {
+                                                    var max_idx: usize = nei;
+                                                    for ([2]*const IR.BasicBlock{ eb_cb.then_block, eb_cb.else_block }) |nb_ptr| {
+                                                        for (0..func.blocks.items.len) |nb_i| {
+                                                            if (func.blocks.items[nb_i] == nb_ptr) {
+                                                                if (nb_i > max_idx) max_idx = nb_i;
+                                                                if (func.blocks.items[nb_i].terminator) |nt| {
+                                                                    if (nt == .br) {
+                                                                        for (0..func.blocks.items.len) |bt_i| {
+                                                                            if (func.blocks.items[bt_i] == nt.br) {
+                                                                                if (bt_i > max_idx) max_idx = bt_i;
+                                                                                break;
+                                                                            }
+                                                                        }
+                                                                    } else if (nt == .cond_br) {
+                                                                        for ([2]*const IR.BasicBlock{ nt.cond_br.then_block, nt.cond_br.else_block }) |nnb_ptr| {
+                                                                            for (0..func.blocks.items.len) |nnb_i| {
+                                                                                if (func.blocks.items[nnb_i] == nnb_ptr) {
+                                                                                    if (nnb_i > max_idx) max_idx = nnb_i;
+                                                                                    if (func.blocks.items[nnb_i].terminator) |nnt| {
+                                                                                        if (nnt == .br) {
+                                                                                            for (0..func.blocks.items.len) |nbt_i| {
+                                                                                                if (func.blocks.items[nbt_i] == nnt.br) {
+                                                                                                    if (nbt_i > max_idx) max_idx = nbt_i;
+                                                                                                    break;
+                                                                                                }
+                                                                                            }
+                                                                                        }
+                                                                                    }
+                                                                                    break;
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                                break;
+                                                            }
+                                                        }
+                                                    }
+                                                    break :blk max_idx + 1;
+                                                };
+                                                _ = processed.remove(nei);
+                                                try self.generateLabelDrivenBlockRange(writer, func, nei, nested_walk_end, cleanup_regs, processed, loop_label_counter, then_indent);
+                                            }
                                         }
                                     },
                                     .br => |br_target_eb| {
@@ -21314,7 +21364,54 @@ fn codeBracesBalanced(src: []const u8) bool {
                         // else 块内有嵌套 if，递归处理（从 else 块开始，因为它可能嵌套更多 cond_br）
                         // 临时移除 else_idx 标记，使递归能处理该块
                         _ = processed.remove(ei);
-                        try self.generateLabelDrivenBlockRange(writer, func, ei, if (merge_idx) |mi| mi else end_idx, cleanup_regs, processed, loop_label_counter, then_indent);
+                        // 嵌套 if 的 then/else 块可能排在 merge 块之后（IR 生成器
+                        // 先创建外层 if_merge，再在 else 分支递归创建嵌套 if_then/if_else）。
+                        // 此时 [ei, merge_idx) 范围不包含嵌套块，需扩展搜索终点。
+                        const else_walk_end = blk: {
+                            const else_cb = term.cond_br;
+                            var max_nested_idx: usize = 0;
+                            for ([2]*const IR.BasicBlock{ else_cb.then_block, else_cb.else_block }) |nb_ptr| {
+                                for (0..func.blocks.items.len) |nb_i| {
+                                    if (func.blocks.items[nb_i] == nb_ptr) {
+                                        if (nb_i > max_nested_idx) max_nested_idx = nb_i;
+                                        if (func.blocks.items[nb_i].terminator) |nt| {
+                                            if (nt == .br) {
+                                                for (0..func.blocks.items.len) |bt_i| {
+                                                    if (func.blocks.items[bt_i] == nt.br) {
+                                                        if (bt_i > max_nested_idx) max_nested_idx = bt_i;
+                                                        break;
+                                                    }
+                                                }
+                                            } else if (nt == .cond_br) {
+                                                // 嵌套 cond_br：递归一层搜索 then/else 块的 br 目标
+                                                for ([2]*const IR.BasicBlock{ nt.cond_br.then_block, nt.cond_br.else_block }) |nnb_ptr| {
+                                                    for (0..func.blocks.items.len) |nnb_i| {
+                                                        if (func.blocks.items[nnb_i] == nnb_ptr) {
+                                                            if (nnb_i > max_nested_idx) max_nested_idx = nnb_i;
+                                                            if (func.blocks.items[nnb_i].terminator) |nnt| {
+                                                                if (nnt == .br) {
+                                                                    for (0..func.blocks.items.len) |nbt_i| {
+                                                                        if (func.blocks.items[nbt_i] == nnt.br) {
+                                                                            if (nbt_i > max_nested_idx) max_nested_idx = nbt_i;
+                                                                            break;
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                            break;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                            const base_end = if (merge_idx) |mi| mi else end_idx;
+                            break :blk @max(base_end, max_nested_idx + 1);
+                        };
+                        try self.generateLabelDrivenBlockRange(writer, func, ei, else_walk_end, cleanup_regs, processed, loop_label_counter, then_indent);
                     },
                     else => {},
                 }

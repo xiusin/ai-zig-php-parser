@@ -24,3 +24,5 @@ aot_compile_*
 .zigphp_aot_build*
 fuzzy_scripts_720/tmp/
 *.o
+laravel_test
+*.py

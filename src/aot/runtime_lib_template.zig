@@ -5666,7 +5666,7 @@ fn wrapBuiltin_serialize(ctx: Value, args: []const Value, allocator: Allocator) 
 fn wrapBuiltin_unserialize(ctx: Value, args: []const Value, allocator: Allocator) !Value {
     _ = ctx;
     if (args.len < 1) return error.InvalidArgumentCount;
-    return php_unserialize(args[0], allocator);
+    return php_unserialize(args[0], if (args.len > 1) args[1] else Value.initNull(), allocator);
 }
 
 fn wrapBuiltin_http_build_query(ctx: Value, args: []const Value, allocator: Allocator) !Value {
@@ -36205,8 +36205,9 @@ fn unserializeValue(data: []const u8, pos: *usize, allocator: Allocator) !Value 
     }
 }
 
-pub fn php_unserialize(str: Value, allocator: Allocator) !Value {
+pub fn php_unserialize(str: Value, options: Value, allocator: Allocator) !Value {
     if (!str.isString()) return error.InvalidArgumentType;
+    _ = options;
     const data = str.asString().data;
     var pos: usize = 0;
     return unserializeValue(data, &pos, allocator);
