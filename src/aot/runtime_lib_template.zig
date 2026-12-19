@@ -6748,7 +6748,9 @@ fn wrapBuiltin_fnmatch(ctx: Value, args: []const Value, allocator: Allocator) !V
 fn wrapBuiltin_fopen(ctx: Value, args: []const Value, allocator: Allocator) !Value {
     _ = ctx;
     if (args.len < 2) return error.InvalidArgumentCount;
-    return php_fopen(args[0], args[1], allocator);
+    const use_include_path = if (args.len >= 3) args[2] else Value.initBool(false);
+    const context = if (args.len >= 4) args[3] else Value.initNull();
+    return php_fopen(args[0], args[1], use_include_path, context, allocator);
 }
 
 fn wrapBuiltin_fpassthru(ctx: Value, args: []const Value, allocator: Allocator) !Value {
@@ -6824,7 +6826,8 @@ fn wrapBuiltin_getcwd(ctx: Value, args: []const Value, allocator: Allocator) !Va
 fn wrapBuiltin_glob(ctx: Value, args: []const Value, allocator: Allocator) !Value {
     _ = ctx;
     if (args.len < 1) return error.InvalidArgumentCount;
-    return php_glob(args[0], allocator);
+    const flags = if (args.len >= 2) args[1] else Value.initInt(0);
+    return php_glob(args[0], flags, allocator);
 }
 
 fn wrapBuiltin_is_dir(ctx: Value, args: []const Value, allocator: Allocator) !Value {
@@ -6998,19 +7001,17 @@ fn wrapBuiltin_unlink(ctx: Value, args: []const Value, allocator: Allocator) !Va
 // ★批次十七①-D 批（37 枚：进程/IPC/出口/header；pcntl/posix/sem/shmop/socket/msg 为 AOT 既有实现，登记不扩能力）。
 fn wrapBuiltin_die(ctx: Value, args: []const Value, allocator: Allocator) !Value {
     _ = ctx;
-    _ = allocator;
-    const opt0 = if (args.len >= 1) args[0] else Value.initNull();
+    const opt0 = if (args.len >= 1) args[0] else Value.initInt(0);
     // php_exit 是 !noreturn：try 传播错误支，正常支永不返回（错误联合载荷 noreturn 不能当 Value return）
-    try php_exit(opt0);
+    try php_exit(opt0, allocator);
     unreachable;
 }
 
 fn wrapBuiltin_exit(ctx: Value, args: []const Value, allocator: Allocator) !Value {
     _ = ctx;
-    _ = allocator;
-    const opt0 = if (args.len >= 1) args[0] else Value.initNull();
+    const opt0 = if (args.len >= 1) args[0] else Value.initInt(0);
     // php_exit 是 !noreturn：try 传播错误支，正常支永不返回（错误联合载荷 noreturn 不能当 Value return）
-    try php_exit(opt0);
+    try php_exit(opt0, allocator);
     unreachable;
 }
 
@@ -7111,7 +7112,8 @@ fn wrapBuiltin_pcntl_fork(ctx: Value, args: []const Value, allocator: Allocator)
 fn wrapBuiltin_pcntl_signal(ctx: Value, args: []const Value, allocator: Allocator) !Value {
     _ = ctx;
     if (args.len < 2) return error.InvalidArgumentCount;
-    return php_pcntl_signal(args[0], args[1], allocator);
+    const restart_syscalls = if (args.len >= 3) args[2] else Value.initBool(true);
+    return php_pcntl_signal(args[0], args[1], restart_syscalls, allocator);
 }
 
 fn wrapBuiltin_pcntl_signal_dispatch(ctx: Value, args: []const Value, allocator: Allocator) !Value {
@@ -7153,8 +7155,8 @@ fn wrapBuiltin_php_sapi_name(ctx: Value, args: []const Value, allocator: Allocat
 
 fn wrapBuiltin_php_uname(ctx: Value, args: []const Value, allocator: Allocator) !Value {
     _ = ctx;
-    _ = args;
-    return php_uname(allocator);
+    const mode = if (args.len >= 1) args[0] else Value.initString(PHPString.initStatic("a"));
+    return php_uname(mode, allocator);
 }
 
 fn wrapBuiltin_phpversion(ctx: Value, args: []const Value, allocator: Allocator) !Value {
@@ -10240,7 +10242,7 @@ pub fn php_file_get_contents(filename: Value, use_include_path: Value, context: 
     // ★批次二十六：php:// 流委托 fopen 同一承载路径（memory/temp/input/stdin/stdout 统一），
     //   读取经 stream_get_contents（offset 语义同：显式 ⇒ seek；length null ⇒ 至 EOF）。
     if (std.mem.startsWith(u8, fname, "php://")) {
-        const h = try php_fopen(filename, Value.initString(PHPString.initStatic("r")), allocator);
+        const h = try php_fopen(filename, Value.initString(PHPString.initStatic("r")), Value.initBool(false), Value.initNull(), allocator);
         if (!h.isResource()) return Value.initBool(false);
         defer {
             var hv = h;
@@ -10316,7 +10318,12 @@ fn q4CanonMode(allocator: Allocator, letter: u8, plus: bool, binary: bool) ![]co
 ///   标志位 `+`/`b`/`t`/`e`/`n` 字母后任意序（e=CLOEXEC、n=非阻塞：AOT 无 exec 子进程语义，
 ///   受理不承载）；meta 的 mode 为归一化形「字母 + +? + b?」（memory/temp/input/output 恒带 b，
 ///   stdout/stderr/stdin/真实文件按实参）。
-pub fn php_fopen(filename: Value, mode: Value, allocator: Allocator) !Value {
+/// ★AOT-ARITY：签名对齐 PHP 的 fopen(filename, mode, use_include_path=false, context=null)。
+///   `use_include_path`/`context` 与 `php_file_get_contents` 同口径——AOT 无 include_path 分层、
+///   无 wrapper 网络上下文 ⇒ 受理即吞下（不改变既有的文件/php:// 承载行为）。
+pub fn php_fopen(filename: Value, mode: Value, use_include_path: Value, context: Value, allocator: Allocator) !Value {
+    _ = use_include_path;
+    _ = context;
     if (!filename.isString() or !mode.isString()) return Value.initBool(false);
     const fname = filename.asString().data;
     const raw_mode = mode.asString().data;
@@ -10883,7 +10890,8 @@ fn wrapBuiltin_stream_get_wrappers(ctx: Value, args: []const Value, allocator: A
 fn wrapBuiltin_stream_context_create(ctx: Value, args: []const Value, allocator: Allocator) !Value {
     _ = ctx;
     const options = if (args.len >= 1) q3Deref(args[0]) else Value.initNull();
-    return php_stream_context_create(options, allocator);
+    const params = if (args.len >= 2) q3Deref(args[1]) else Value.initNull();
+    return php_stream_context_create(options, params, allocator);
 }
 fn wrapBuiltin_stream_context_set_option(ctx: Value, args: []const Value, allocator: Allocator) !Value {
     _ = ctx;
@@ -11409,7 +11417,10 @@ pub fn php_stream_get_wrappers(allocator: Allocator) !Value {
 
 /// stream_context_create - 选项表资源（type_name="stream-context"）。
 ///   PHP 8.5.8：create() ⇒ 空表；create(array) ⇒ 预填。
-pub fn php_stream_context_create(options: Value, allocator: Allocator) !Value {
+/// ★AOT-ARITY：签名对齐 PHP 的 stream_context_create(options=null, params=null)。
+///   `$params`（通知回调表）未建模——AOT 尚无 stream_context_set_params ⇒ 受理即吞下。
+pub fn php_stream_context_create(options: Value, params: Value, allocator: Allocator) !Value {
+    _ = params;
     const res = try allocator.create(Value.PHPResource);
     res.* = .{ .ref_count = 1, .file_handle = null, .type_name = "stream-context" };
     const opts = try PHPArray.init(allocator);
@@ -12026,18 +12037,38 @@ pub fn php_sapi_name(allocator: Allocator) !Value {
     return Value.initString(output);
 }
 
-pub fn php_uname(allocator: Allocator) !Value {
-    const uname_info = if (builtin.os.tag == .macos)
-        "Darwin"
-    else if (builtin.os.tag == .linux)
-        "Linux"
-    else if (builtin.os.tag == .windows)
-        "Windows"
-    else
-        "Unknown";
+/// php_uname - PHP 的 uname 族：$mode 取首字符
+///   `s`=系统名 `n`=主机名 `r`=内核发行 `v`=内核版本 `m`=机器；缺省/`a`=五项空格连接；
+///   非法 mode ⇒ PHP 8 措辞 ValueError（实测：must be one of "a", "m", "n", "r", "s", or "v"）。
+pub fn php_uname(mode: Value, allocator: Allocator) !Value {
+    const uts = std.posix.uname();
+    // 局部名统一 u_ 前缀：生成码/运行库容器级已有 close/version 等同名声明，避免局部遮蔽
+    const u_sysname = std.mem.sliceTo(&uts.sysname, 0);
+    const u_nodename = std.mem.sliceTo(&uts.nodename, 0);
+    const u_release = std.mem.sliceTo(&uts.release, 0);
+    const u_version = std.mem.sliceTo(&uts.version, 0);
+    const u_machine = std.mem.sliceTo(&uts.machine, 0);
 
-    const output = try PHPString.init(allocator, try allocator.dupe(u8, uname_info));
-    return Value.initString(output);
+    const mchar: u8 = if (mode.isString() and mode.asString().data.len > 0) mode.asString().data[0] else 'a';
+    const picked: ?[]const u8 = switch (mchar) {
+        's' => u_sysname,
+        'n' => u_nodename,
+        'r' => u_release,
+        'v' => u_version,
+        'm' => u_machine,
+        'a' => null,
+        else => {
+            var mbuf: [128]u8 = undefined;
+            const msg = std.fmt.bufPrint(&mbuf, "php_uname(): Argument #1 ($mode) must be one of \"a\", \"m\", \"n\", \"r\", \"s\", or \"v\"", .{}) catch "php_uname(): Argument #1 ($mode) is invalid";
+            return throwThrowable("ValueError", msg, allocator);
+        },
+    };
+    if (picked) |p| return Value.initString(try PHPString.init(allocator, p));
+
+    // 'a'：五项空格连接（PHP 实测形）
+    const all = try std.fmt.allocPrint(allocator, "{s} {s} {s} {s} {s}", .{ u_sysname, u_nodename, u_release, u_version, u_machine });
+    defer allocator.free(all);
+    return Value.initString(try PHPString.init(allocator, all));
 }
 
 pub fn php_unlink(filename: Value) !Value {
@@ -12713,7 +12744,8 @@ fn wrapBuiltin_long2ip(ctx: Value, args: []const Value, allocator: Allocator) !V
 fn wrapBuiltin_parse_url(ctx: Value, args: []const Value, allocator: Allocator) !Value {
     _ = ctx;
     if (args.len < 1) return error.InvalidArgumentCount;
-    return php_parse_url(args[0], allocator);
+    const component = if (args.len >= 2) args[1] else Value.initInt(-1);
+    return php_parse_url(args[0], component, allocator);
 }
 
 // ============================================================================
@@ -15348,7 +15380,7 @@ fn dispatchToUserHandler(level: i64, msg: []const u8) ?bool {
     //   ⇒ 旧 `php_trigger_error` 那套 `isFunction()+asFunction()` 对绝大多数真实处理器**根本不触发**（R-180 实测：
     //   只打标准两行、`[ECHO]/[FW]` 全无）。这也是为什么"两套口径并存"其实是一套半失效。
     // ★`php_is_callable` 返回 `!Value` ⇒ 先落成 Value 再取布尔，别把 `!`/`catch` 混在一个表达式里（优先级会读错）。
-    const callable = php_is_callable(handler) catch Value.initBool(false);
+    const callable = php_is_callable(handler, Value.initBool(false)) catch Value.initBool(false);
     if (!callable.toBool()) {
         recordLastError(level, msg); // 不可调用 ⇒ 走标准处理，等价无处理器
         return null;
@@ -16354,7 +16386,7 @@ fn checkReturnTypeStrict(type_decl: []const u8, got: []const u8, val: Value) boo
     }
     if (std.mem.eql(u8, exp, "callable")) {
         if (val.isFunction()) return true;
-        const result = php_is_callable(val) catch return false;
+        const result = php_is_callable(val, Value.initBool(false)) catch return false;
         return result.isBool() and result.asBool();
     }
     if (std.mem.eql(u8, exp, "Closure")) {
@@ -16545,7 +16577,7 @@ fn checkSingleType(expected: []const u8, got: []const u8, arg: Value) bool {
         // Closure 直接通过
         if (arg.isFunction()) return true;
         // 复用 php_is_callable 做深度验证（函数名存在性、array 格式、__invoke 等）
-        const result = php_is_callable(arg) catch return false;
+        const result = php_is_callable(arg, Value.initBool(false)) catch return false;
         return result.isBool() and result.asBool();
     }
 
@@ -18190,10 +18222,23 @@ pub fn registerPHPPredefinedConstants(allocator: Allocator) !void {
         .{ .name = "SEEK_SET", .value = 0 },
         .{ .name = "SEEK_CUR", .value = 1 },
         .{ .name = "SEEK_END", .value = 2 },
-        .{ .name = "GLOB_MARK", .value = 1 },
-        .{ .name = "GLOB_NOSORT", .value = 2 },
+        // ★AOT-ARITY：glob flags 位（取值＝宿主 PHP/macOS 口径，与 php_glob 的 glob_*_bit 同源）
+        .{ .name = "GLOB_ERR", .value = 4 },
+        .{ .name = "GLOB_MARK", .value = 8 },
+        .{ .name = "GLOB_NOSORT", .value = 32 },
         .{ .name = "GLOB_NOCHECK", .value = 16 },
-        .{ .name = "GLOB_BRACE", .value = 1024 },
+        .{ .name = "GLOB_NOESCAPE", .value = 4096 },
+        .{ .name = "GLOB_BRACE", .value = 128 },
+        .{ .name = "GLOB_ONLYDIR", .value = 1073741824 },
+        // ★AOT-ARITY：parse_url 第二参（PHP_URL_*）
+        .{ .name = "PHP_URL_SCHEME", .value = 0 },
+        .{ .name = "PHP_URL_HOST", .value = 1 },
+        .{ .name = "PHP_URL_PORT", .value = 2 },
+        .{ .name = "PHP_URL_USER", .value = 3 },
+        .{ .name = "PHP_URL_PASS", .value = 4 },
+        .{ .name = "PHP_URL_PATH", .value = 5 },
+        .{ .name = "PHP_URL_QUERY", .value = 6 },
+        .{ .name = "PHP_URL_FRAGMENT", .value = 7 },
         .{ .name = "SCANDIR_SORT_ASCENDING", .value = 0 },
         .{ .name = "SCANDIR_SORT_DESCENDING", .value = 1 },
         .{ .name = "SCANDIR_SORT_NONE", .value = 2 },
@@ -25950,8 +25995,23 @@ fn lookupUserFunctionCI(name: []const u8) ?*const fn (ctx: Value, args: []const 
 }
 
 /// is_callable - 检查是否可调用（简化实现）
-pub fn php_is_callable(val: Value) !Value {
+/// is_callable($value, $syntax_only = false)
+/// ★AOT-ARITY：补第二参。`$syntax_only=true` 时只判**形状**（PHP 实测：闭包/非空字符串/
+///   [obj, "m"] 均 true，空串 false），不查目标是否存在；第三参 &$callable_name 暂无调用点。
+pub fn php_is_callable(val: Value, syntax_only: Value) !Value {
     const actual_val = if (val.isRef()) val.asRef().* else val;
+    const only_syntax = syntax_only.isBool() and syntax_only.asBool();
+    if (only_syntax) {
+        if (actual_val.isFunction()) return Value.initBool(true);
+        if (actual_val.isString()) return Value.initBool(actual_val.asString().data.len > 0);
+        if (actual_val.isArray()) {
+            const sarr = actual_val.asArray();
+            if (sarr.elements.count() != 2) return Value.initBool(false);
+            const s1 = sarr.elements.get(ArrayKey{ .integer = 1 }) orelse return Value.initBool(false);
+            return Value.initBool(s1.isString());
+        }
+        return Value.initBool(false);
+    }
     if (actual_val.isFunction()) return Value.initBool(true);
     if (actual_val.isString()) {
         // ★F-96-c：绝不能借 `aot_callable_hook` 探测——hook 会**真的执行**目标（`is_callable("C::m")` 跑一次方法）。
@@ -39202,28 +39262,51 @@ pub fn php_long2ip(long: Value, allocator: Allocator) !Value {
 }
 
 /// parse_url - 解析URL
-pub fn php_parse_url(url: Value, allocator: Allocator) !Value {
+/// ★AOT-ARITY：签名对齐 PHP 的 parse_url(url, component=-1)；component ≥ 0 时按 PHP_URL_* 取值
+///   （0=scheme 1=host 2=port 3=user 4=pass 5=path 6=query 7=fragment），缺失分量 ⇒ null；
+///   非法分量 ⇒ PHP 8 措辞 ValueError（实测 `must be a valid URL component identifier, N given`）。
+pub fn php_parse_url(url: Value, component: Value, allocator: Allocator) !Value {
     if (!url.isString()) return Value.initBool(false);
 
-    const url_str = url.asString().data;
+    var rest = url.asString().data;
     const arr = try PHPArray.init(allocator);
 
-    // 简单的URL解析
-    var rest = url_str;
+    // fragment：首个 '#' 起（PHP 同口径——path/query 之后都算 fragment）
+    if (std.mem.indexOfScalar(u8, rest, '#')) |frag_pos| {
+        try arr.set(allocator, .{ .string = try PHPString.init(allocator, "fragment") }, Value.initString(try PHPString.init(allocator, rest[frag_pos + 1 ..])));
+        rest = rest[0..frag_pos];
+    }
 
     // 解析scheme
+    var had_scheme = false;
     if (std.mem.indexOf(u8, rest, "://")) |scheme_end| {
+        had_scheme = true;
         const scheme = rest[0..scheme_end];
         try arr.set(allocator, .{ .string = try PHPString.init(allocator, "scheme") }, Value.initString(try PHPString.init(allocator, scheme)));
         rest = rest[scheme_end + 3 ..];
     }
 
-    // 解析host和port
-    if (std.mem.indexOf(u8, rest, "/")) |host_end| {
-        const host_port = rest[0..host_end];
-        rest = rest[host_end..];
+    // 解析 authority：user[:pass]@host[:port]
+    //   仅当 scheme 形或含 '/' 时识别（裸 "a/b" 维持既有判定；"http://host" 这种无路径形也取到 host）
+    const authority_end: usize = std.mem.indexOfScalar(u8, rest, '/') orelse
+        (if (had_scheme) rest.len else 0);
+    if (authority_end > 0) {
+        var host_port = rest[0..authority_end];
+        rest = rest[authority_end..];
 
-        if (std.mem.indexOf(u8, host_port, ":")) |port_pos| {
+        // userinfo（PHP_URL_USER / PHP_URL_PASS）
+        if (std.mem.indexOfScalar(u8, host_port, '@')) |at_pos| {
+            const userinfo = host_port[0..at_pos];
+            host_port = host_port[at_pos + 1 ..];
+            if (std.mem.indexOfScalar(u8, userinfo, ':')) |colon_pos| {
+                try arr.set(allocator, .{ .string = try PHPString.init(allocator, "user") }, Value.initString(try PHPString.init(allocator, userinfo[0..colon_pos])));
+                try arr.set(allocator, .{ .string = try PHPString.init(allocator, "pass") }, Value.initString(try PHPString.init(allocator, userinfo[colon_pos + 1 ..])));
+            } else if (userinfo.len > 0) {
+                try arr.set(allocator, .{ .string = try PHPString.init(allocator, "user") }, Value.initString(try PHPString.init(allocator, userinfo)));
+            }
+        }
+
+        if (std.mem.lastIndexOfScalar(u8, host_port, ':')) |port_pos| {
             const host = host_port[0..port_pos];
             const port = host_port[port_pos + 1 ..];
             try arr.set(allocator, .{ .string = try PHPString.init(allocator, "host") }, Value.initString(try PHPString.init(allocator, host)));
@@ -39233,25 +39316,39 @@ pub fn php_parse_url(url: Value, allocator: Allocator) !Value {
         }
     }
 
-    // 解析path
-    if (std.mem.indexOf(u8, rest, "?")) |path_end| {
-        const path = rest[0..path_end];
-        try arr.set(allocator, .{ .string = try PHPString.init(allocator, "path") }, Value.initString(try PHPString.init(allocator, path)));
-        rest = rest[path_end + 1 ..];
+    // 解析path / query
+    if (std.mem.indexOfScalar(u8, rest, '?')) |q_pos| {
+        if (q_pos > 0) {
+            try arr.set(allocator, .{ .string = try PHPString.init(allocator, "path") }, Value.initString(try PHPString.init(allocator, rest[0..q_pos])));
+        }
+        try arr.set(allocator, .{ .string = try PHPString.init(allocator, "query") }, Value.initString(try PHPString.init(allocator, rest[q_pos + 1 ..])));
+    } else if (rest.len > 0) {
+        try arr.set(allocator, .{ .string = try PHPString.init(allocator, "path") }, Value.initString(try PHPString.init(allocator, rest)));
+    }
 
-        // 解析query
-        if (std.mem.indexOf(u8, rest, "#")) |query_end| {
-            const query = rest[0..query_end];
-            const fragment = rest[query_end + 1 ..];
-            try arr.set(allocator, .{ .string = try PHPString.init(allocator, "query") }, Value.initString(try PHPString.init(allocator, query)));
-            try arr.set(allocator, .{ .string = try PHPString.init(allocator, "fragment") }, Value.initString(try PHPString.init(allocator, fragment)));
-        } else {
-            try arr.set(allocator, .{ .string = try PHPString.init(allocator, "query") }, Value.initString(try PHPString.init(allocator, rest)));
+    // ★AOT-ARITY：component（PHP_URL_*）——缺省 -1 ⇒ 返回整表；≥0 取对应分量（缺失 ⇒ null）
+    if (component.isInt() and component.asInt() >= 0) {
+        const c = component.asInt();
+        const key: ?[]const u8 = switch (c) {
+            0 => "scheme",
+            1 => "host",
+            2 => "port",
+            3 => "user",
+            4 => "pass",
+            5 => "path",
+            6 => "query",
+            7 => "fragment",
+            else => null,
+        };
+        if (key == null) {
+            var mbuf: [128]u8 = undefined;
+            const msg = std.fmt.bufPrint(&mbuf, "parse_url(): Argument #2 ($component) must be a valid URL component identifier, {d} given", .{c}) catch "parse_url(): Argument #2 ($component) must be a valid URL component identifier";
+            Value.initArray(arr).release(allocator);
+            return throwThrowable("ValueError", msg, allocator);
         }
-    } else {
-        if (rest.len > 0) {
-            try arr.set(allocator, .{ .string = try PHPString.init(allocator, "path") }, Value.initString(try PHPString.init(allocator, rest)));
-        }
+        const picked = arr.get(.{ .string = PHPString.initStatic(key.?) });
+        Value.initArray(arr).release(allocator);
+        return picked orelse Value.initNull();
     }
 
     return Value.initArray(arr);
@@ -39390,37 +39487,118 @@ pub fn php_parse_str(str: Value, result_arr: Value, allocator: Allocator) !Value
 }
 
 /// glob - 查找匹配模式的文件路径
-pub fn php_glob(pattern: Value, allocator: Allocator) !Value {
+/// ★AOT-ARITY：签名对齐 PHP 的 glob(pattern, flags=0)。flags 位与全局常量表同源（GLOB_*）：
+///   已建模 GLOB_ONLYDIR（仅目录）/ GLOB_MARK（目录项补 `/`）/ GLOB_NOCHECK（无匹配回传 pattern 原文）/
+///   GLOB_BRACE（`{a,b}` 展开）/ GLOB_NOSORT（本实现不排序，天然满足）；
+///   未建模 GLOB_ERR（读目录失败返回已收集结果，与本实现一致）/ GLOB_NOESCAPE（globMatch 不支持 `\` 转义）。
+pub fn php_glob(pattern: Value, flags: Value, allocator: Allocator) !Value {
     if (!pattern.isString()) return Value.initArray(try PHPArray.init(allocator));
 
     const pat = pattern.asString().data;
     const arr = try PHPArray.init(allocator);
+    const fl: i64 = if (flags.isInt()) flags.asInt() else 0;
 
-    // 简单实现：使用目录遍历 + 模式匹配
+    if ((fl & glob_brace_bit) != 0 and std.mem.indexOfScalar(u8, pat, '{') != null) {
+        try globBraceInto(arr, pat, fl, allocator);
+    } else {
+        try globOneInto(arr, pat, fl, allocator);
+    }
+
+    // GLOB_NOCHECK：整组模式都无匹配 ⇒ 返回 pattern 原文
+    if ((fl & glob_nocheck_bit) != 0 and arr.count() == 0) {
+        try arr.push(allocator, Value.initString(try PHPString.init(allocator, pat)));
+    }
+    return Value.initArray(arr);
+}
+
+/// GLOB_* 位值（与全局常量表同名条目同源；取值＝宿主 PHP/macOS 口径）
+const glob_mark_bit: i64 = 8;
+const glob_nocheck_bit: i64 = 16;
+const glob_brace_bit: i64 = 128;
+const glob_onlydir_bit: i64 = 1073741824;
+
+/// 单条模式的 glob：目录遍历 + 通配匹配；按 flags 过滤/修饰条目。
+/// GLOB_NOSORT 无需处理：本实现按目录遍历序输出，从不排序，天然满足。
+fn globOneInto(arr: *PHPArray, pat: []const u8, fl: i64, allocator: Allocator) !void {
     // 提取目录部分和文件名模式
     const dir_path = std.fs.path.dirname(pat) orelse ".";
     const file_pattern = std.fs.path.basename(pat);
 
-    var dir = std.Io.Dir.cwd().openDir(getIo(), dir_path, .{ .iterate = true }) catch {
-        return Value.initArray(arr);
-    };
+    var dir = std.Io.Dir.cwd().openDir(getIo(), dir_path, .{ .iterate = true }) catch return;
     defer dir.close(getIo());
 
     var dir_iter = dir.iterate();
     while (dir_iter.next(getIo()) catch null) |entry| {
-        if (globMatch(file_pattern, entry.name)) {
-            const full_path = if (std.mem.eql(u8, dir_path, "."))
-                try PHPString.init(allocator, entry.name)
-            else blk: {
-                const path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ dir_path, entry.name });
-                defer allocator.free(path);
-                break :blk try PHPString.init(allocator, path);
-            };
-            try arr.push(allocator, Value.initString(full_path));
+        if (!globMatch(file_pattern, entry.name)) continue;
+
+        const full_path: []const u8 = if (std.mem.eql(u8, dir_path, "."))
+            entry.name
+        else
+            try std.fmt.allocPrint(allocator, "{s}/{s}", .{ dir_path, entry.name });
+        defer if (!std.mem.eql(u8, dir_path, ".")) allocator.free(full_path);
+
+        // 目录判定（GLOB_ONLYDIR 过滤 / GLOB_MARK 补 `/`）：openDir 成功即目录
+        var probe = std.Io.Dir.cwd().openDir(getIo(), full_path, .{}) catch null;
+        const is_dir = probe != null;
+        if (probe) |*p| p.close(getIo());
+
+        if (!is_dir and (fl & glob_onlydir_bit) != 0) continue;
+        if (is_dir and (fl & glob_mark_bit) != 0) {
+            const marked = try std.fmt.allocPrint(allocator, "{s}/", .{full_path});
+            defer allocator.free(marked);
+            try arr.push(allocator, Value.initString(try PHPString.init(allocator, marked)));
+        } else {
+            try arr.push(allocator, Value.initString(try PHPString.init(allocator, full_path)));
         }
     }
+}
 
-    return Value.initArray(arr);
+/// GLOB_BRACE 展开：`a{b,c}d` ⇒ 逐条递归（支撑嵌套花括号；按顶层逗号切分支）。
+fn globBraceInto(arr: *PHPArray, pat: []const u8, fl: i64, allocator: Allocator) !void {
+    const open_idx = std.mem.indexOfScalar(u8, pat, '{') orelse {
+        try globOneInto(arr, pat, fl, allocator);
+        return;
+    };
+    var depth: usize = 0;
+    var close_idx: ?usize = null;
+    var i = open_idx;
+    while (i < pat.len) : (i += 1) {
+        if (pat[i] == '{') depth += 1;
+        if (pat[i] == '}') {
+            depth -= 1;
+            if (depth == 0) {
+                close_idx = i;
+                break;
+            }
+        }
+    }
+    const close_i = close_idx orelse {
+        // 无配对的 `{` ⇒ 按字面量走普通匹配
+        try globOneInto(arr, pat, fl, allocator);
+        return;
+    };
+    const head = pat[0..open_idx];
+    const body = pat[open_idx + 1 .. close_i];
+    const tail = pat[close_i + 1 ..];
+
+    // 顶层逗号切分支（嵌套花括号内的逗号不切）
+    var seg_start: usize = 0;
+    var d: usize = 0;
+    var j: usize = 0;
+    while (j <= body.len) : (j += 1) {
+        const at_end = j == body.len;
+        if (!at_end) {
+            if (body[j] == '{') d += 1;
+            if (body[j] == '}') d -= 1;
+        }
+        if (at_end or (body[j] == ',' and d == 0)) {
+            const alt = body[seg_start..j];
+            const next = try std.fmt.allocPrint(allocator, "{s}{s}{s}", .{ head, alt, tail });
+            defer allocator.free(next);
+            try globBraceInto(arr, next, fl, allocator);
+            seg_start = j + 1;
+        }
+    }
 }
 
 /// 简单的 glob 模式匹配（支持 * 和 ?）
@@ -41589,7 +41767,8 @@ pub fn php_run_shutdown_functions() void {
     }
 }
 
-pub fn php_exit(status: Value) !noreturn {
+/// ★AOT-ARITY：`$status` 缺省 0（PHP 的 exit() 带可选 status；allocator 形参只为与 needs_allocator 发射口径一致）
+pub fn php_exit(status: Value, _: Allocator) !noreturn {
     if (status.isString()) {
         fileWriteAll(1, status.asString().data);
         php_run_shutdown_functions();
@@ -41774,11 +41953,15 @@ pub fn php_pcntl_wexitstatus(_: Value) !Value {
 }
 
 /// pcntl_signal - 注册信号处理器
+/// ★AOT-ARITY：补 `$restart_syscalls = true`（PHP 第三参）。AOT 用 libc `signal()` 注册，
+///   其 BSD 语义本就等价「系统调用自动重启」⇒ `$restart_syscalls=false` 的 SA_RESTART 关闭形未建模。
 pub fn php_pcntl_signal(
     signo_val: Value,
     handler_val: Value,
+    restart_syscalls_val: Value,
     _: Allocator,
 ) !Value {
+    _ = restart_syscalls_val;
     const signo: usize = @intCast(
         @max(0, signo_val.toInt()),
     );
@@ -48716,7 +48899,7 @@ pub fn php_go(ctx: Value, args: []const Value, allocator: Allocator) anyerror!Va
     //   协程体空跑（go() 看似成功、实际什么也没做）。此处改为可捕获错误：
     //   字符串未定义函数 ⇒ Error「Call to undefined function f()」（PHP 8 文案）；
     //   其余非法 callable ⇒ TypeError。调用方可 try/catch，杜绝静默失效。
-    if (!(try php_is_callable(callable)).toBool()) {
+    if (!(try php_is_callable(callable, Value.initBool(false))).toBool()) {
         var cbuf: [512]u8 = undefined;
         if (callable.isString()) {
             const msg = std.fmt.bufPrint(&cbuf, "Call to undefined function {s}()", .{callable.asString().data}) catch "Call to undefined function";
@@ -51476,7 +51659,8 @@ pub fn php_call_user_func_array(callback: Value, args_arr: Value, allocator: All
 fn wrapBuiltin_is_callable(ctx: Value, args: []const Value, _: Allocator) !Value {
     _ = ctx;
     if (args.len < 1) return error.InvalidArgumentCount;
-    return php_is_callable(args[0]);
+    const syntax_only = if (args.len >= 2) args[1] else Value.initBool(false);
+    return php_is_callable(args[0], syntax_only);
 }
 
 fn wrapBuiltin_get_debug_type(ctx: Value, args: []const Value, allocator: Allocator) !Value {

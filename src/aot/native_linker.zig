@@ -2071,8 +2071,12 @@ pub const NativeLinker = struct {
         }
 
         // 将生成的函数代码写入主代码
-        // std.debug.print("Writing function code to main\n", .{});
-        try writer.writeAll(func_code.items);
+        // ★AOT-CODEGEN-027：剪除「无条件跳转语句之后、同一花括号作用域内」的死语句。
+        //   部分收口路径在臂尾已发 return/continue/break 后仍补发 PHI/清理语句，
+        //   Zig 会以 "unreachable code" 硬错误拒绝整个程序（合法 PHP 因此编不过）。
+        const pruned_func_code = try pruneDeadStatements(self.allocator, func_code.items);
+        defer self.allocator.free(pruned_func_code);
+        try writer.writeAll(pruned_func_code);
         // std.debug.print("Function code written\n", .{});
 
         var has_select: bool = false;
@@ -4994,7 +4998,8 @@ pub const NativeLinker = struct {
         .{ "substr_replace", bi(.{ .runtime_name = "php_substr_replace", .needs_allocator = true, .may_raise = true }) },
         .{ "file_put_contents", .{ .runtime_name = "php_file_put_contents", .needs_allocator = true, .handler_params = 4, .optional_defaults = &.{ "runtime.Value.initInt(0)", "runtime.Value.initNull()" } } },
         .{ "file_get_contents", .{ .runtime_name = "php_file_get_contents", .needs_allocator = true, .handler_params = 5, .optional_defaults = &.{ "runtime.Value.initBool(false)", "runtime.Value.initNull()", "runtime.Value.initInt(0)", "runtime.Value.initNull()" } } },
-        .{ "fopen", .{ .runtime_name = "php_fopen", .needs_allocator = true } },
+        // ★AOT-ARITY：fopen(filename, mode, use_include_path=false, context=null)——后两参运行期受理但 AOT 未建模
+        .{ "fopen", .{ .runtime_name = "php_fopen", .needs_allocator = true, .handler_params = 4, .optional_defaults = &.{ "runtime.Value.initBool(false)", "runtime.Value.initNull()" } } },
         .{ "fwrite", .{ .runtime_name = "php_fwrite", .needs_allocator = true } },
         .{ "fputs", .{ .runtime_name = "php_fwrite", .needs_allocator = true } }, // ★Q5：fputs=fwrite 别名（普查 C 类暴露）
         .{ "fread", .{ .runtime_name = "php_fread", .needs_allocator = true } },
@@ -5002,7 +5007,7 @@ pub const NativeLinker = struct {
         .{ "is_resource", .{ .runtime_name = "php_is_resource", .needs_allocator = false } },
         .{ "getcwd", .{ .runtime_name = "php_getcwd", .needs_allocator = true } },
         .{ "php_sapi_name", .{ .runtime_name = "php_sapi_name", .needs_allocator = true } },
-        .{ "php_uname", .{ .runtime_name = "php_uname", .needs_allocator = true } },
+        .{ "php_uname", .{ .runtime_name = "php_uname", .needs_allocator = true, .handler_params = 1, .optional_defaults = &.{"runtime.Value.initString(try runtime.PHPString.init(runtime.runtime_allocator, \"a\"))"} } },
         .{ "unlink", .{ .runtime_name = "php_unlink", .needs_allocator = false } },
         .{ "stat", .{ .runtime_name = "php_stat", .needs_allocator = true } },
         .{ "lstat", .{ .runtime_name = "php_lstat", .needs_allocator = true } },
@@ -5170,7 +5175,8 @@ pub const NativeLinker = struct {
         .{ "stream_get_line", bi(.{ .runtime_name = "php_stream_get_line", .needs_allocator = true, .handler_params = 3, .optional_defaults = &.{"runtime.Value.initNull()"} }) },
         .{ "stream_get_wrappers", bi(.{ .runtime_name = "php_stream_get_wrappers", .needs_allocator = true }) },
         .{ "tmpfile", bi(.{ .runtime_name = "php_tmpfile", .needs_allocator = true }) },
-        .{ "stream_context_create", bi(.{ .runtime_name = "php_stream_context_create", .needs_allocator = true, .handler_params = 1, .optional_defaults = &.{"runtime.Value.initNull()"} }) },
+        // ★AOT-ARITY：stream_context_create(options=null, params=null)——params（通知回调）运行期受理但未建模
+        .{ "stream_context_create", bi(.{ .runtime_name = "php_stream_context_create", .needs_allocator = true, .handler_params = 2, .optional_defaults = &.{ "runtime.Value.initNull()", "runtime.Value.initNull()" } }) },
         .{ "stream_context_set_option", bi(.{ .runtime_name = "php_stream_context_set_option", .needs_allocator = true, .handler_params = 4, .optional_defaults = &.{ "runtime.Value.initNull()", "runtime.Value.initNull()", "runtime.Value.initNull()" } }) },
         .{ "stream_context_get_options", bi(.{ .runtime_name = "php_stream_context_get_options", .needs_allocator = true }) },
         .{ "preg_match", .{ .runtime_name = "php_preg_match", .needs_allocator = true } },
@@ -5403,7 +5409,8 @@ pub const NativeLinker = struct {
         .{ "is_array", .{ .runtime_name = "php_is_array", .needs_allocator = false } },
         .{ "is_object", .{ .runtime_name = "php_is_object", .needs_allocator = false } },
         .{ "is_numeric", .{ .runtime_name = "php_is_numeric", .needs_allocator = false } },
-        .{ "is_callable", .{ .runtime_name = "php_is_callable", .needs_allocator = false } },
+        // ★AOT-ARITY：is_callable($value, $syntax_only = false)（第三参 &$callable_name 暂无调用点）
+        .{ "is_callable", .{ .runtime_name = "php_is_callable", .needs_allocator = false, .handler_params = 2, .optional_defaults = &.{"runtime.Value.initBool(false)"} } },
         .{ "is_resource", .{ .runtime_name = "php_is_resource", .needs_allocator = false } },
         .{ "is_scalar", .{ .runtime_name = "php_is_scalar", .needs_allocator = false } },
         .{ "is_infinite", .{ .runtime_name = "php_is_infinite", .needs_allocator = false } },
@@ -5427,8 +5434,9 @@ pub const NativeLinker = struct {
         // ★批次十四④：非法 $type 现抛可捕获 ValueError ⇒ may_raise 必须归位 true
         //   （旧 false 口径下调用点无 hasException 路由，异常 Value 被当返回值赋给 $r）。
         .{ "settype", bi(.{ .runtime_name = "php_settype", .needs_allocator = true, .ref_params = &[_]u8{0} }) },
-        .{ "exit", .{ .runtime_name = "php_exit", .needs_allocator = false } },
-        .{ "die", .{ .runtime_name = "php_exit", .needs_allocator = false } },
+        // ★AOT-ARITY：exit($status = 0)——缺省 0（运行期实现经 allocator 形参收尾，与 needs_allocator 一致）
+        .{ "exit", .{ .runtime_name = "php_exit", .needs_allocator = true, .handler_params = 1, .optional_defaults = &.{"runtime.Value.initInt(0)"} } },
+        .{ "die", .{ .runtime_name = "php_exit", .needs_allocator = true, .handler_params = 1, .optional_defaults = &.{"runtime.Value.initInt(0)"} } },
 
         .{ "file_get_contents", .{ .runtime_name = "php_file_get_contents", .needs_allocator = true, .handler_params = 5, .optional_defaults = &.{ "runtime.Value.initBool(false)", "runtime.Value.initNull()", "runtime.Value.initInt(0)", "runtime.Value.initNull()" } } },
         .{ "file_put_contents", .{ .runtime_name = "php_file_put_contents", .needs_allocator = true, .handler_params = 4, .optional_defaults = &.{ "runtime.Value.initInt(0)", "runtime.Value.initNull()" } } },
@@ -5511,7 +5519,8 @@ pub const NativeLinker = struct {
         .{ "getenv", bi(.{ .runtime_name = "php_getenv", .needs_allocator = true, .handler_params = 2, .optional_defaults = &.{"runtime.Value.initBool(false)"} }) },
         .{ "gethostbyname", bi(.{ .runtime_name = "php_gethostbyname", .needs_allocator = true }) },
         .{ "gethostname", bi(.{ .runtime_name = "php_gethostname", .needs_allocator = true }) },
-        .{ "parse_url", bi(.{ .runtime_name = "php_parse_url", .needs_allocator = true }) },
+        // ★AOT-ARITY：parse_url(url, component=PHP_URL_* 缺省 -1 ⇒ 返回整表)
+        .{ "parse_url", bi(.{ .runtime_name = "php_parse_url", .needs_allocator = true, .handler_params = 2, .optional_defaults = &.{"runtime.Value.initInt(-1)"} }) },
 
         // 回调函数（特殊处理参数，不走通用 allocator 逻辑）
         .{ "call_user_func", bi(.{ .runtime_name = "php_call_user_func", .needs_allocator = false }) },
@@ -5575,7 +5584,8 @@ pub const NativeLinker = struct {
         .{ "parse_str", bi(.{ .runtime_name = "php_parse_str", .needs_allocator = true, .ref_params = &[_]u8{1} }) },
 
         // 文件系统
-        .{ "glob", bi(.{ .runtime_name = "php_glob", .needs_allocator = true }) },
+        // ★AOT-ARITY：glob(pattern, flags=0)
+        .{ "glob", bi(.{ .runtime_name = "php_glob", .needs_allocator = true, .handler_params = 2, .optional_defaults = &.{"runtime.Value.initInt(0)"} }) },
         .{ "touch", bi(.{ .runtime_name = "php_touch", .needs_allocator = false }) },
         .{ "pathinfo", bi(.{ .runtime_name = "php_pathinfo", .needs_allocator = true }) },
         .{ "realpath", bi(.{ .runtime_name = "php_realpath", .needs_allocator = true }) },
@@ -5584,7 +5594,8 @@ pub const NativeLinker = struct {
         .{ "ob_start", bi(.{ .runtime_name = "php_ob_start", .needs_allocator = false }) },
         .{ "ob_gzhandler", bi(.{ .runtime_name = "php_ob_gzhandler", .needs_allocator = true }) },
         .{ "mysqli_connect", bi(.{ .runtime_name = "php_mysqli_connect", .needs_allocator = true, .may_raise = false }) },
-        .{ "token_get_all", bi(.{ .runtime_name = "php_token_get_all", .needs_allocator = true }) },
+        // ★AOT-ARITY：token_get_all(code, flags=0)
+        .{ "token_get_all", bi(.{ .runtime_name = "php_token_get_all", .needs_allocator = true, .handler_params = 2, .optional_defaults = &.{"runtime.Value.initInt(0)"} }) },
         .{ "ob_get_contents", bi(.{ .runtime_name = "php_ob_get_contents", .needs_allocator = true }) },
         .{ "ob_end_clean", bi(.{ .runtime_name = "php_ob_end_clean", .needs_allocator = false }) },
         .{ "ob_get_clean", bi(.{ .runtime_name = "php_ob_get_clean", .needs_allocator = true }) },
@@ -5671,7 +5682,8 @@ pub const NativeLinker = struct {
         .{ "pcntl_waitpid", bi(.{ .runtime_name = "php_pcntl_waitpid", .needs_allocator = true }) },
         .{ "pcntl_wait", bi(.{ .runtime_name = "php_pcntl_wait", .needs_allocator = true }) },
         .{ "pcntl_wexitstatus", bi(.{ .runtime_name = "php_pcntl_wexitstatus", .needs_allocator = false }) },
-        .{ "pcntl_signal", bi(.{ .runtime_name = "php_pcntl_signal", .needs_allocator = true }) },
+        // ★AOT-ARITY：pcntl_signal($signal, $handler, $restart_syscalls = true)
+        .{ "pcntl_signal", bi(.{ .runtime_name = "php_pcntl_signal", .needs_allocator = true, .handler_params = 3, .optional_defaults = &.{"runtime.Value.initBool(true)"} }) },
         .{ "pcntl_signal_dispatch", bi(.{ .runtime_name = "php_pcntl_signal_dispatch", .needs_allocator = true }) },
         .{ "pcntl_alarm", bi(.{ .runtime_name = "php_pcntl_alarm", .needs_allocator = false }) },
         .{ "pcntl_sigprocmask", bi(.{ .runtime_name = "php_pcntl_sigprocmask", .needs_allocator = true }) },
@@ -8170,15 +8182,138 @@ pub const NativeLinker = struct {
     // - 新方案从块标签重建控制流 → 简单且可靠
     // ========================================================================
 
-    /// ★AOT-CODEGEN-027：AST-direct 可降级预检（只跑块行走/发射路径，产物丢弃）。
+    /// ★AOT-CODEGEN-027：单行花括号增量与行内最小前缀深度（跳过字符串/注释）。
+const LineBraces = struct { delta: i64, min_prefix: i64 };
+fn lineBraces(line: []const u8) LineBraces {
+    var delta: i64 = 0;
+    var min_prefix: i64 = 0;
+    var i: usize = 0;
+    while (i < line.len) {
+        const c = line[i];
+        if (c == '/' and i + 1 < line.len and line[i + 1] == '/') break;
+        if (c == '"' or c == '\'') {
+            const quote = c;
+            i += 1;
+            while (i < line.len) {
+                if (line[i] == '\\') {
+                    i += 2;
+                    continue;
+                }
+                if (line[i] == quote) {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if (c == '{') delta += 1;
+        if (c == '}') {
+            delta -= 1;
+            if (delta < min_prefix) min_prefix = delta;
+        }
+        i += 1;
+    }
+    return .{ .delta = delta, .min_prefix = min_prefix };
+}
+
+/// 该行是否「无条件跳出所在作用域」（return/continue/break/unreachable）。
+/// 单行条件形态（`if (…) return …;`）以 if/while/for 开头，不会误判。
+fn isTerminatingLine(line: []const u8) bool {
+    const prefixes = [_][]const u8{ "return", "continue", "break", "unreachable" };
+    for (prefixes) |p| {
+        if (!std.mem.startsWith(u8, line, p)) continue;
+        if (line.len == p.len) return true;
+        const next = line[p.len];
+        if (next == ';' or next == ' ' or next == ':') return true;
+    }
+    return false;
+}
+
+/// ★AOT-CODEGEN-027：删除无条件跳转之后同作用域内的死语句（保留其内部花括号的闭合）。
+fn pruneDeadStatements(allocator: Allocator, src: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    try out.ensureTotalCapacity(allocator, src.len);
+
+    var depth: i64 = 0;
+    var drop_until_depth: ?i64 = null;
+    var it = std.mem.splitScalar(u8, src, '\n');
+    var first = true;
+    while (it.next()) |line| {
+        const lb = lineBraces(line);
+        const new_depth = depth + lb.delta;
+        const trimmed = std.mem.trimStart(u8, line, " \t");
+        if (drop_until_depth) |d| {
+            // 行内只要闭合到本作用域之外（含 `} else {` 这类同行闭合再开启），
+            // 即视为该作用域结束：发射本行并恢复。
+            if (depth + lb.min_prefix < d) {
+                drop_until_depth = null;
+            } else {
+                depth = new_depth;
+                first = false;
+                continue;
+            }
+        }
+        if (!first) try out.append(allocator, '\n');
+        first = false;
+        try out.appendSlice(allocator, line);
+        depth = new_depth;
+        if (isTerminatingLine(trimmed)) drop_until_depth = depth;
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+/// ★AOT-CODEGEN-027：生成码花括号平衡检查（跳过字符串/字符字面量与注释）。
+fn codeBracesBalanced(src: []const u8) bool {
+    var depth: i64 = 0;
+    var i: usize = 0;
+    while (i < src.len) {
+        const c = src[i];
+        if (c == '/' and i + 1 < src.len and src[i + 1] == '/') {
+            while (i < src.len and src[i] != '\n') i += 1;
+            continue;
+        }
+        if (c == '/' and i + 1 < src.len and src[i + 1] == '*') {
+            i += 2;
+            while (i + 1 < src.len and !(src[i] == '*' and src[i + 1] == '/')) i += 1;
+            i += 2;
+            continue;
+        }
+        if (c == '"' or c == '\'') {
+            const quote = c;
+            i += 1;
+            while (i < src.len) {
+                if (src[i] == '\\') {
+                    i += 2;
+                    continue;
+                }
+                if (src[i] == quote) {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if (c == '{') {
+            depth += 1;
+        } else if (c == '}') {
+            depth -= 1;
+            if (depth < 0) return false;
+        }
+        i += 1;
+    }
+    return depth == 0;
+}
+
+/// ★AOT-CODEGEN-027：AST-direct 可降级预检（只跑块行走/发射路径，产物丢弃）。
     ///   返回 false ＝ 存在无法完整降级的函数（walker 缺口）。调用方可据此剔除可选文件，
     ///   避免单个框架文件的控制流形态阻断整个多文件构建。
     pub fn canLowerModule(self: *Self, module: *const IR.Module) bool {
         var code: std.ArrayList(u8) = .empty;
         defer code.deinit(self.allocator);
         var writer = ListWriter{ .list = &code, .allocator = self.allocator };
-        var alloca_regs = std.AutoHashMap(usize, void).init(self.allocator);
-        defer alloca_regs.deinit();
         for (module.functions.items) |func| {
             var has_do_while = false;
             var has_switch = false;
@@ -8192,10 +8327,33 @@ pub const NativeLinker = struct {
             }
             // 与 generateFunction 的 AST-direct 门控保持一致：状态机函数不参与预检。
             if (func.has_multi_level_break or has_do_while or has_switch or has_match or has_exception_handler) continue;
+            // ★AOT-CODEGEN-027：预检必须与真实生成同口径输入——真实路径带**本函数的
+            //   alloca 表**与 CFG 边界表（两者都会改变 walker 的臂/merge 判定）。
+            //   空 alloca 表 + 无边界表会让预检「通过」而输出阶段失败
+            //   （Model::performInsert 即此形态），预检就失去剔除能力。
+            var alloca_regs = std.AutoHashMap(usize, void).init(self.allocator);
+            defer alloca_regs.deinit();
+            for (func.blocks.items) |blk| {
+                for (blk.instructions.items) |inst| {
+                    if (inst.op == .alloca) {
+                        if (inst.result) |r| alloca_regs.put(r.id, {}) catch return false;
+                    }
+                }
+            }
+            var cf_boundaries = self.buildControlFlowBoundaries(func) catch return false;
+            defer cf_boundaries.deinit();
+            const prev_cf_boundaries = self.current_cf_boundaries;
+            self.current_cf_boundaries = &cf_boundaries;
+            defer self.current_cf_boundaries = prev_cf_boundaries;
+
             self.return_generated = false;
             self.break_generated = false;
             const ok = self.tryGenerateFromLabels(&writer, func, &.{}, &alloca_regs) catch return true;
             if (!ok) return false;
+            // ★AOT-CODEGEN-027：块处理齐全也可能漏闭合（walker 收口缺口会让 `if {` 悬空，
+            //   Zig 报 "expected statement, found pub"）。括号不平衡同样视为不可降级，
+            //   由调用方剔除该可选文件，避免无效生成码进入 zig build-exe。
+            if (!codeBracesBalanced(code.items)) return false;
             code.clearRetainingCapacity();
         }
         return true;
@@ -8209,7 +8367,6 @@ pub const NativeLinker = struct {
         cleanup_regs: []const usize,
         alloca_regs: *const std.AutoHashMap(usize, void),
     ) !bool {
-        std.debug.print("ASTF {s}\n", .{func.name});
         // 保存上下文
         const prev_alloca_regs = self.current_alloca_regs;
         self.current_alloca_regs = alloca_regs;
@@ -9383,9 +9540,6 @@ pub const NativeLinker = struct {
 
             const block = func.blocks.items[i];
             const label = block.label;
-            if (std.mem.eql(u8, func.name, "Symfony\\Component\\Clock\\DatePoint::__construct")) {
-                std.debug.print("DBGW {s} i={d} term={s}\n", .{ label, i, if (block.terminator) |t| @tagName(std.meta.activeTag(t)) else "none" });
-            }
             // ★P2 生成码瘦身：基本块入口复位位置去重哨兵（块内线性路径去重才安全）
             self.resetSourceLocDedup();
 

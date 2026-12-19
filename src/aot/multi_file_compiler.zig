@@ -239,6 +239,10 @@ pub const MultiFileCompiler = struct {
             var added_any = false;
             for (pending.items) |raw| {
                 if (self.compiled_files.contains(raw)) continue;
+                // ★AOT-CODEGEN-027：动态 include 的静态候选可能是**目录前缀**
+                //   （如 `include __DIR__ . '/data/' . $file . '.php'` 折叠出的 `.../data/`）。
+                //   依赖解析器把目录当文件读会报 IsDir 硬错误 ⇒ 候选必须先验普通文件。
+                if (!self.isRegularFile(raw)) continue;
                 if (!try self.dependency_resolver.addExtraFile(raw)) continue;
                 if (!try self.compileFile(raw, next_idx, true)) continue;
                 next_idx += 1;
@@ -276,7 +280,7 @@ pub const MultiFileCompiler = struct {
                 for (refs.items) |cls| {
                     if (class_seen.contains(cls)) continue;
                     try class_seen.put(cls, {});
-                    const file = (try ca.resolveClassFile(cls)) orelse continue;
+                    const file = (try ca.resolveClassFile(cls, self.cwd, self.io)) orelse continue;
                     if (self.compiled_files.contains(file)) continue;
                     const canon = self.canonicalPath(file, &path_buf) orelse continue;
                     if (canon_seen.contains(canon)) continue;
@@ -310,6 +314,13 @@ pub const MultiFileCompiler = struct {
         }
     }
 
+    /// ★AOT-CODEGEN-027：普通文件探测（目录/不存在 ⇒ false）。
+    fn isRegularFile(self: *Self, path: []const u8) bool {
+        var f = self.cwd.openFile(self.io, path, .{}) catch return false;
+        f.close(self.io);
+        return true;
+    }
+
     /// ★AOT-CODEGEN-027：读取文本文件（失败返回 null，不产生诊断）。
     fn readTextFileOrNull(self: *Self, path: []const u8) !?[]const u8 {
         const f = self.cwd.openFile(self.io, path, .{}) catch return null;
@@ -340,6 +351,22 @@ pub const MultiFileCompiler = struct {
         var cwd_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
         if (composer_dir == null) {
             if (self.canonicalPath("vendor/composer", &cwd_buf)) |c| composer_dir = c;
+        }
+        // ★AOT-CODEGEN-027：入口不在项目根时，从已编译的 `.../vendor/autoload.php`
+        //   反推 composer 目录（如 probes/ 下的探针 require ../app/vendor/autoload.php）。
+        if (composer_dir == null) {
+            var cit = self.compiled_files.keyIterator();
+            while (cit.next()) |k| {
+                if (!std.mem.endsWith(u8, k.*, "/vendor/autoload.php")) continue;
+                const vendor = std.fs.path.dirname(k.*) orelse continue;
+                const composer_path = try std.fs.path.join(self.allocator, &.{ vendor, "composer" });
+                defer self.allocator.free(composer_path);
+                var cbuf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+                if (self.canonicalPath(composer_path, &cbuf)) |c| {
+                    composer_dir = c;
+                    break;
+                }
+            }
         }
         const dir = composer_dir orelse return;
         const dir_owned = try self.allocator.dupe(u8, dir);
@@ -1214,6 +1241,8 @@ pub const MultiFileCompiler = struct {
         }
 
         // 编译到可执行文件
+        // ★AOT-CODEGEN-027：`--no-link` 在多文件路径同样生效（只产出 Zig 码，便于不占内存地检查生成码）
+        if (!self.options.link_executable) return;
         try linker.compileToExecutable(zig_code, output_path);
     }
 };
@@ -1278,28 +1307,48 @@ const ComposerAutoload = struct {
         self.classmap.deinit();
     }
 
-    /// 类名 → 文件（classmap 优先；PSR-4 取最长前缀）。返回值归 self 所有。
-    fn resolveClassFile(self: *ComposerAutoload, class_name_raw: []const u8) !?[]const u8 {
+    /// 类名 → 文件（classmap 优先；PSR-4 按前缀长度降序、同前缀按目录声明序，返回**存在**的候选）。
+    ///   ★AOT-CODEGEN-027：`Illuminate\Support\` 这类前缀常挂多个目录
+    ///   （Macroable/Collections/Conditionable/Reflection），首个目录不命中时必须继续试后续目录
+    ///   与更短前缀，否则类/trait 文件会被静默漏掉（运行期 "Trait ... not found"）。
+    ///   返回值归 self 所有。
+    fn resolveClassFile(self: *ComposerAutoload, class_name_raw: []const u8, cwd: std.Io.Dir, io: std.Io) !?[]const u8 {
         var class_name = class_name_raw;
         while (class_name.len > 0 and class_name[0] == '\\') class_name = class_name[1..];
         if (class_name.len == 0) return null;
         if (self.classmap.get(class_name)) |p| return p;
 
-        var best: ?ComposerPsr4Prefix = null;
+        // 收集全部匹配前缀，按长度降序（Composer 的最长前缀优先）
+        var matches: std.ArrayListUnmanaged(ComposerPsr4Prefix) = .empty;
+        defer matches.deinit(self.allocator);
         for (self.prefixes.items) |p| {
             if (class_name.len < p.prefix.len) continue;
             if (!std.mem.eql(u8, class_name[0..p.prefix.len], p.prefix)) continue;
-            if (best == null or p.prefix.len > best.?.prefix.len) best = p;
+            try matches.append(self.allocator, p);
         }
-        const bp = best orelse return null;
-        const rel = class_name[bp.prefix.len..];
-        for (bp.dirs) |dir| {
-            const path = try std.fmt.allocPrint(self.allocator, "{s}/{s}.php", .{ dir, rel });
-            // `\` → `/`（PSR-4 命名空间分隔符）
-            for (path[dir.len + 1 ..]) |*ch| {
-                if (ch.* == '\\') ch.* = '/';
+        std.mem.sort(ComposerPsr4Prefix, matches.items, {}, struct {
+            fn lessThan(_: void, a: ComposerPsr4Prefix, b: ComposerPsr4Prefix) bool {
+                return a.prefix.len > b.prefix.len;
             }
-            return path; // 调用方负责存在性校验（不存在则丢弃）
+        }.lessThan);
+
+        for (matches.items) |bp| {
+            const rel = class_name[bp.prefix.len..];
+            for (bp.dirs) |dir| {
+                const path = try std.fmt.allocPrint(self.allocator, "{s}/{s}.php", .{ dir, rel });
+                // `\` → `/`（PSR-4 命名空间分隔符）
+                for (path[dir.len + 1 ..]) |*ch| {
+                    if (ch.* == '\\') ch.* = '/';
+                }
+                // ★AOT-CODEGEN-027：必须按**普通文件**探测（access 对目录也成立，
+                //   否则 `.../data/` 这类目录会被当成单元，编译期报 IsDir）。
+                var f = cwd.openFile(io, path, .{}) catch {
+                    self.allocator.free(path);
+                    continue;
+                };
+                f.close(io);
+                return path;
+            }
         }
         return null;
     }
