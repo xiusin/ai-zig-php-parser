@@ -15,6 +15,10 @@ pub const Lexer = struct {
     /// 编译路径）置 true；解释器/字节码等 VM 路径保持默认 false ⇒ token 流逐字节不变（宪法 §五
     /// 分叉边界）。token 文本始终交原始切片，名位语义不受折形影响。
     case_insensitive_keywords: bool = false,
+    /// 插值表达式 {$...} 中遇到嵌套双引号字符串时，保存当前 state 与 nesting level
+    /// 以便字符串结束后恢复。
+    interp_prev_state: ?State = null,
+    interp_prev_nesting: u32 = 0,
 
     pub const State = enum {
         initial,
@@ -52,6 +56,14 @@ pub const Lexer = struct {
             }
             if (char == '{') {
                 self.interp_nesting_level += 1;
+            }
+            // 嵌套双引号字符串：保存当前 state/nesting，切换到 double_quote 模式
+            if (char == '"') {
+                self.interp_prev_state = self.state;
+                self.interp_prev_nesting = self.interp_nesting_level;
+                self.interp_nesting_level = 0;
+                // 不设 in_interp_expr，让 lexDoubleQuoteString 正常工作
+                self.state = .script; // 临时设为 script 以便 lexDoubleQuoteString 能工作
             }
         } else {
             switch (self.state) {
@@ -150,17 +162,28 @@ pub const Lexer = struct {
     fn lexInterpolation(self: *Lexer, start: usize, end_char: u8) Token {
         if (end_char != 0 and self.buffer[self.pos] == end_char) {
             self.pos += 1;
+            // 如果是从插值表达式嵌套进入的双引号字符串，恢复之前的 state
+            if (self.interp_prev_state) |prev| {
+                self.state = prev;
+                self.interp_nesting_level = self.interp_prev_nesting;
+                self.interp_prev_state = null;
+                return .{ .tag = .t_double_quote, .loc = .{ .start = start, .end = self.pos } };
+            }
             self.state = .script;
             return .{ .tag = .t_double_quote, .loc = .{ .start = start, .end = self.pos } };
         }
 
         if (self.heredoc_label) |label| {
+            // PHP 7.3+: closing label may be indented; skip leading whitespace
+            const saved = self.pos;
+            while (self.pos < self.buffer.len and (self.buffer[self.pos] == ' ' or self.buffer[self.pos] == '\t')) self.pos += 1;
             if (std.mem.startsWith(u8, self.buffer[self.pos..], label)) {
                 self.pos += label.len;
                 self.state = .script;
                 self.heredoc_label = null;
                 return .{ .tag = .t_heredoc_end, .loc = .{ .start = start, .end = self.pos } };
             }
+            self.pos = saved;
         }
 
         if (self.buffer[self.pos] == '$') {
@@ -196,6 +219,18 @@ pub const Lexer = struct {
             }
             if (c == '$' or (c == '{' and self.pos + 1 < self.buffer.len and self.buffer[self.pos + 1] == '$')) break;
             if (self.heredoc_label) |label| {
+                // PHP 7.3+: check for indented closing label at line start
+                if (c == '\n') {
+                    const next_pos = self.pos + 1;
+                    if (next_pos < self.buffer.len) {
+                        var indent_end = next_pos;
+                        while (indent_end < self.buffer.len and (self.buffer[indent_end] == ' ' or self.buffer[indent_end] == '\t')) indent_end += 1;
+                        if (std.mem.startsWith(u8, self.buffer[indent_end..], label)) {
+                            at_heredoc_label = true;
+                            break;
+                        }
+                    }
+                }
                 if (std.mem.startsWith(u8, self.buffer[self.pos..], label)) {
                     at_heredoc_label = true;
                     break;
@@ -218,25 +253,34 @@ pub const Lexer = struct {
 
     fn lexNowdoc(self: *Lexer, start: usize) Token {
         if (self.heredoc_label) |label| {
-            // Check if we're at the ending label (must be at start of line)
-            if (self.isAtLineStart(start) and std.mem.startsWith(u8, self.buffer[self.pos..], label)) {
-                self.pos += label.len;
-                self.state = .script;
-                self.heredoc_label = null;
-                return .{ .tag = .t_heredoc_end, .loc = .{ .start = start, .end = self.pos } };
+            // Check if we're at the ending label (must be at start of line, optionally indented)
+            if (self.isAtLineStart(start)) {
+                const saved = self.pos;
+                while (self.pos < self.buffer.len and (self.buffer[self.pos] == ' ' or self.buffer[self.pos] == '\t')) self.pos += 1;
+                if (std.mem.startsWith(u8, self.buffer[self.pos..], label)) {
+                    self.pos += label.len;
+                    self.state = .script;
+                    self.heredoc_label = null;
+                    return .{ .tag = .t_heredoc_end, .loc = .{ .start = start, .end = self.pos } };
+                }
+                self.pos = saved;
             }
         }
         var at_nowdoc_label = false;
         while (self.pos < self.buffer.len) {
             if (self.heredoc_label) |label| {
-                // Check for label at start of new line
+                // Check for label at start of new line (optionally indented)
                 if (self.buffer[self.pos] == '\n') {
                     const next_pos = self.pos + 1;
-                    if (next_pos < self.buffer.len and std.mem.startsWith(u8, self.buffer[next_pos..], label)) {
-                        at_nowdoc_label = true;
-                        // Advance past the newline so next call starts at the label
-                        self.pos += 1;
-                        break;
+                    if (next_pos < self.buffer.len) {
+                        var indent_end = next_pos;
+                        while (indent_end < self.buffer.len and (self.buffer[indent_end] == ' ' or self.buffer[indent_end] == '\t')) indent_end += 1;
+                        if (std.mem.startsWith(u8, self.buffer[indent_end..], label)) {
+                            at_nowdoc_label = true;
+                            // Advance past the newline so next call starts at the label
+                            self.pos += 1;
+                            break;
+                        }
                     }
                 }
             }

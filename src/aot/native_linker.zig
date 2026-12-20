@@ -5478,7 +5478,7 @@ pub const NativeLinker = struct {
         .{ "dirname", .{ .runtime_name = "php_dirname", .needs_allocator = true } },
         .{ "getmypid", bi(.{ .runtime_name = "php_getmypid", .needs_allocator = false, .may_raise = false }) },
         .{ "getmygid", bi(.{ .runtime_name = "php_getmygid", .needs_allocator = false, .may_raise = false }) },
-        .{ "phpversion", bi(.{ .runtime_name = "php_phpversion", .needs_allocator = true, .may_raise = false }) },
+        .{ "phpversion", bi(.{ .runtime_name = "php_phpversion", .needs_allocator = true, .may_raise = false, .handler_params = 1, .optional_defaults = &.{"runtime.Value.initNull()"} }) },
         .{ "extension_loaded", bi(.{ .runtime_name = "php_extension_loaded", .needs_allocator = false, .may_raise = false }) },
         .{ "get_loaded_extensions", bi(.{ .runtime_name = "php_get_loaded_extensions", .needs_allocator = true, .may_raise = false }) },
 
@@ -8460,6 +8460,34 @@ fn codeBracesBalanced(src: []const u8) bool {
             }
         }
 
+        // 兜底：对未处理的可达块再走一轮 generateLabelDrivenBlockRange。
+        // 深层嵌套的 ||/&&/三元/coalesce 块可能因乱序排在外层扫描范围之外，
+        // 第一轮行走遗漏了它们。此处补充处理，避免 AST-DIRECT-FAIL。
+        var has_unprocessed = true;
+        var bailout_round: u32 = 0;
+        while (has_unprocessed and bailout_round < 3) : (bailout_round += 1) {
+            has_unprocessed = false;
+            for (0..func.blocks.items.len) |bi_b| {
+                if (processed.contains(bi_b)) continue;
+                if (!reachable.contains(bi_b)) continue;
+                const blk = func.blocks.items[bi_b];
+                const lbl = blk.label;
+                if (std.mem.startsWith(u8, lbl, "logical_rhs_") or
+                    std.mem.startsWith(u8, lbl, "logical_merge_") or
+                    std.mem.startsWith(u8, lbl, "ternary_") or
+                    std.mem.startsWith(u8, lbl, "coalesce_") or
+                    std.mem.startsWith(u8, lbl, "if_merge_") or
+                    std.mem.startsWith(u8, lbl, "if_then_") or
+                    std.mem.startsWith(u8, lbl, "if_else_"))
+                {
+                    has_unprocessed = true;
+                    self.return_generated = false;
+                    self.break_generated = false;
+                    try self.generateLabelDrivenBlockRange(writer, func, bi_b, bi_b + 1, filtered_cleanup.items, &processed, &loop_label_counter, "    ");
+                }
+            }
+        }
+
         var all_processed = true;
         for (0..func.blocks.items.len) |i| {
             // ★F-222-c：发射过但因共享未标 processed 的块豁免（emitChainToCond 登记）
@@ -8476,6 +8504,7 @@ fn codeBracesBalanced(src: []const u8) bool {
                     std.debug.print(" {d}:{s}", .{ i, func.blocks.items[i].label });
                 }
             }
+
             std.debug.print("\n", .{});
             return false;
         }
@@ -11645,7 +11674,68 @@ fn codeBracesBalanced(src: []const u8) bool {
                                                 if (!processed.contains(nti)) {
                                                     if (nested_merge_idx) |nmi| {
                                                         if (nmi >= nti) {
-                                                            try self.generateLabelDrivenBlockRange(writer, func, nti, nmi + 1, cleanup_regs, processed, loop_label_counter, body_indent);
+                                                            // ||/&& 短路检测：then 块是 logical_merge_（以 cond_br 终止），
+                                                            // else 块是 logical_rhs_（以 br 回到 logical_merge_）。
+                                                            // 先发射 ||/&& if/else（then=PHI, else=rhs+PHI），
+                                                            // 闭合后在同缩进处理 logical_merge_ 及后续块（三元/coalesce）。
+                                                            const is_or_shortcircuit = std.mem.startsWith(u8, nested_cb.then_block.label, "logical_merge_") and
+                                                                std.mem.startsWith(u8, nested_cb.else_block.label, "logical_rhs_") and
+                                                                nested_cb.then_block.terminator != null and
+                                                                nested_cb.then_block.terminator.? == .cond_br;
+                                                            if (is_or_shortcircuit) {
+                                                                const sc_indent = try std.fmt.allocPrint(self.allocator, "{s}    ", .{body_indent});
+                                                                defer self.allocator.free(sc_indent);
+                                                                try writer.print("{s}if (", .{body_indent});
+                                                                try self.writeConditionExpr(writer, nested_cb.cond.id, nested_cb.cond.type_);
+                                                                try writer.print(") {{\n", .{});
+                                                                // then 边：logical_merge_ PHI from cond source (then_blk)
+                                                                const sc_merge = nested_cb.then_block;
+                                                                for (sc_merge.instructions.items) |phi_sc| {
+                                                                    if (phi_sc.op == .phi) {
+                                                                        if (phi_sc.result) |res_sc| {
+                                                                            for (phi_sc.op.phi.incoming) |inc_sc| {
+                                                                                if (inc_sc.block == then_blk or
+                                                                                    std.mem.eql(u8, inc_sc.block.label, then_blk.label))
+                                                                                {
+                                                                                    try self.writePtrAwareAssign(writer, sc_indent, res_sc.id, inc_sc.value.id);
+                                                                                    break;
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                                try writer.print("{s}}} else {{\n", .{body_indent});
+                                                                // else 边：rhs 块指令 + PHI from rhs
+                                                                const sc_rhs = nested_cb.else_block;
+                                                                var sc_rhs_idx: usize = 0;
+                                                                for (0..func.blocks.items.len) |bi_sc| {
+                                                                    if (func.blocks.items[bi_sc] == sc_rhs) { sc_rhs_idx = bi_sc; break; }
+                                                                }
+                                                                try processed.put(sc_rhs_idx, {});
+                                                                for (sc_rhs.instructions.items, 0..) |inst_sc, q4_iidx_sc| {
+                                                                    try writer.writeAll(sc_indent);
+                                                                    try self.generateInstructionTracked(writer.list, inst_sc, sc_rhs, q4_iidx_sc);
+                                                                }
+                                                                for (sc_merge.instructions.items) |phi_sc| {
+                                                                    if (phi_sc.op == .phi) {
+                                                                        if (phi_sc.result) |res_sc| {
+                                                                            for (phi_sc.op.phi.incoming) |inc_sc| {
+                                                                                if (inc_sc.block == sc_rhs or
+                                                                                    std.mem.eql(u8, inc_sc.block.label, sc_rhs.label))
+                                                                                {
+                                                                                    try self.writePtrAwareAssign(writer, sc_indent, res_sc.id, inc_sc.value.id);
+                                                                                    break;
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                                try writer.print("{s}}}\n", .{body_indent});
+                                                                // 处理 logical_merge_ 及后续块（三元/coalesce）
+                                                                try self.generateLabelDrivenBlockRange(writer, func, nti, nmi + 1, cleanup_regs, processed, loop_label_counter, body_indent);
+                                                            } else {
+                                                                try self.generateLabelDrivenBlockRange(writer, func, nti, nmi + 1, cleanup_regs, processed, loop_label_counter, body_indent);
+                                                            }
                                                         } else {
                                                             // Out-of-order: merge 块在 then 块之前（如 if_then_9 br 到 if_merge_8）
                                                             // 直接内联处理嵌套 then/else 块，避免 generateIfFromLabels 找到错误的 merge
@@ -20783,6 +20873,7 @@ fn codeBracesBalanced(src: []const u8) bool {
 
         // Step 5: 处理 then 块终止符
         if (then_block.terminator) |term| {
+
             switch (term) {
                 .br => |br_target| {
                     if (merge_idx != null and br_target == func.blocks.items[merge_idx.?]) {
@@ -20930,6 +21021,106 @@ fn codeBracesBalanced(src: []const u8) bool {
                     try self.writeThrowTerminator(writer, ex_reg, cleanup_regs, then_indent);
                 },
                 .cond_br => |cb| {
+                    // 检测 ||/&& 短路求值：cond_br 的 then/else 目标包含 logical_merge_ 或 logical_rhs_
+                    const cb_then_is_logical = std.mem.startsWith(u8, cb.then_block.label, "logical_merge_") or
+                        std.mem.startsWith(u8, cb.then_block.label, "logical_rhs_");
+                    const cb_else_is_logical = std.mem.startsWith(u8, cb.else_block.label, "logical_merge_") or
+                        std.mem.startsWith(u8, cb.else_block.label, "logical_rhs_");
+                    if (cb_then_is_logical or cb_else_is_logical) {
+                            // ||/&& 短路 + 可能的三元/coalesce：用 generateLabelDrivenBlockRange
+                        // 从 then_idx+1 到 end_idx 处理整条链
+                        _ = try self.generateLabelDrivenBlockRange(writer, func, then_idx + 1, end_idx, cleanup_regs, processed, loop_label_counter, then_indent);
+                        // 遍历所有块找到未处理的 logical_rhs_、logical_merge_、ternary_、coalesce_ 块
+                        for (0..func.blocks.items.len) |lbi| {
+                            if (processed.contains(lbi)) continue;
+                            const lb = func.blocks.items[lbi];
+                            if (std.mem.startsWith(u8, lb.label, "logical_rhs_") or
+                                std.mem.startsWith(u8, lb.label, "logical_merge_") or
+                                std.mem.startsWith(u8, lb.label, "ternary_") or
+                                std.mem.startsWith(u8, lb.label, "coalesce_"))
+                            {
+                                // 检查是否可达（有已处理块分支到此块）
+                                var is_reachable = false;
+                                for (0..func.blocks.items.len) |pbi| {
+                                    const pb = func.blocks.items[pbi];
+                                    if (pb.terminator) |pt| {
+                                        switch (pt) {
+                                            .br => |bt| { if (bt == lb) is_reachable = true; },
+                                            .cond_br => |ct| { if (ct.then_block == lb or ct.else_block == lb) is_reachable = true; },
+                                            else => {},
+                                        }
+                                    }
+                                }
+                                if (is_reachable) {
+                                    _ = try self.generateLabelDrivenBlockRange(writer, func, lbi, func.blocks.items.len, cleanup_regs, processed, loop_label_counter, then_indent);
+                                }
+                            }
+                        }
+                        // then 块处理完毕
+                        try writer.print("{s}}}\n", .{then_indent});
+                        // 处理 else 块
+                        if (else_idx) |ei| {
+                            if (!processed.contains(ei)) {
+                                try writer.print("{s}else {{\n", .{indent});
+                                const else_indent = try std.fmt.allocPrint(self.allocator, "{s}    ", .{indent});
+                                defer self.allocator.free(else_indent);
+                                const saved_rg2 = self.return_generated;
+                                const saved_brk2 = self.break_generated;
+                                self.return_generated = false;
+                                self.break_generated = false;
+                                try processed.put(ei, {});
+                                const else_blk = func.blocks.items[ei];
+                                for (else_blk.instructions.items, 0..) |inst, q4_iidx_ea1| {
+                                    try writer.writeAll(else_indent);
+                                    try self.generateInstructionTracked(writer.list, inst, else_blk, q4_iidx_ea1);
+                                }
+                                if (else_blk.terminator) |et| {
+                                    switch (et) {
+                                        .br => {},
+                                        .ret => |rv| {
+                                            if (rv) |reg| {
+                                                const is_alloca = self.isAllocaReg(reg.id);
+                                                try self.writeReturnStmt(writer, reg.id, is_alloca, else_indent);
+                                            } else {
+                                                try writer.print("{s}return runtime.Value.initNull();\n", .{else_indent});
+                                            }
+                                        },
+                                        else => {},
+                                    }
+                                }
+                                if (!self.return_generated) self.return_generated = saved_rg2;
+                                if (!self.break_generated) self.break_generated = saved_brk2;
+                                try writer.print("{s}}}\n", .{indent});
+                            }
+                        }
+                        // 处理 merge 块
+                        if (merge_idx) |mi| {
+                            if (!processed.contains(mi)) {
+                                try processed.put(mi, {});
+                                const mb = func.blocks.items[mi];
+                                for (mb.instructions.items, 0..) |inst, q4_iidx_ma1| {
+                                    if (inst.op == .phi) continue;
+                                    try writer.writeAll(indent);
+                                    try self.generateInstructionTracked(writer.list, inst, mb, q4_iidx_ma1);
+                                }
+                                if (mb.terminator) |mt| {
+                                    switch (mt) {
+                                        .ret => |rv| {
+                                            if (rv) |reg| {
+                                                const is_alloca = self.isAllocaReg(reg.id);
+                                                try self.writeReturnStmt(writer, reg.id, is_alloca, indent);
+                                            } else {
+                                                try writer.print("{s}return runtime.Value.initNull();\n", .{indent});
+                                            }
+                                        },
+                                        .br => {},
+                                        else => {},
+                                    }
+                                }
+                            }
+                        }
+                        return end_idx;
+                    }
                     // then 块内有嵌套 if：直接生成 if (cond) { 嵌套 then 指令 } 结构
                     // 不依赖 Step 6 的 generateLabelDrivenBlockRange（它会错误匹配 if_then_ 块标签）
                     try writer.print("{s}if (", .{then_indent});

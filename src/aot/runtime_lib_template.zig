@@ -7161,8 +7161,7 @@ fn wrapBuiltin_php_uname(ctx: Value, args: []const Value, allocator: Allocator) 
 
 fn wrapBuiltin_phpversion(ctx: Value, args: []const Value, allocator: Allocator) !Value {
     _ = ctx;
-    _ = args;
-    return php_phpversion(allocator);
+    return php_phpversion(if (args.len > 0) args[0] else Value.initNull(), allocator);
 }
 
 fn wrapBuiltin_posix_getpid(ctx: Value, args: []const Value, allocator: Allocator) !Value {
@@ -40270,7 +40269,8 @@ pub fn php_getmygid() Value {
 }
 
 /// phpversion - 返回PHP版本号
-pub fn php_phpversion(allocator: Allocator) !Value {
+pub fn php_phpversion(extension: Value, allocator: Allocator) !Value {
+    _ = extension;
     return Value.initString(try PHPString.init(allocator, PHP_VER_STRING));
 }
 
