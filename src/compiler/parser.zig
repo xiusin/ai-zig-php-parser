@@ -216,7 +216,8 @@ pub const Parser = struct {
         // PHP 语义：?> 充当语句终止符（等价于 ;）
         if (tag == .semicolon and self.curr.tag == .t_close_tag) {
             const t = self.curr;
-            self.nextToken();
+            // 不在此消费 ?> — 让主循环处理状态切换
+            // 只标记已遇到闭合标签，用空 token 返回
             return t;
         }
         // PHP 风格错误：unexpected <actual>, expecting <expected>
