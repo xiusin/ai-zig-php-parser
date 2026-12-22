@@ -41,7 +41,7 @@ run_test() {
 
     local output_name="${script_name%.php}"
     local aot_binary="$TEMP_DIR/$output_name"
-    local compile_output=$(timeout 30 "$INTERPRETER" --compile --output="$aot_binary" "$script_path" 2>&1)
+    local compile_output=$(timeout 30 "$INTERPRETER" --output="$aot_binary" "$script_path" 2>&1)
     local compile_exit=$?
 
     if [ $compile_exit -ne 0 ]; then

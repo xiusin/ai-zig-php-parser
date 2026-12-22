@@ -94,7 +94,7 @@ pub const AOTBenchmarkConfig = struct {
     /// PHP 可执行文件路径
     php_executable: []const u8 = "php",
     /// AOT 编译器路径
-    aot_compiler: []const u8 = "./zig-php-aot",
+    aot_compiler: []const u8 = "./zig-out/bin/php-aot",
     /// 临时目录
     temp_dir: []const u8 = "/tmp/aot_benchmark",
     /// 编译优化级别

@@ -40,7 +40,7 @@
 #      ⇒ 该组 5 枚 `OVERRECOGNITION_FACE` **非**坏探针。首跑读数禁止引用；注册读数取自修门后的全量跑
 set -u
 cd "$(dirname "$0")/../.." || exit 1
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP="/opt/homebrew/bin/php"
 OUT="fuzzy_scripts_720/tmp/c010_kw_full_table_tmp.tsv"
 # 自检通道：ONLY=<正则> 只跑匹配形，输出改写 .smoke.tsv 并打 SMOKE_ONLY 标记，
@@ -187,7 +187,7 @@ run_arm() {
   local out="$src.out"
   ARM_AOT="<none>"
   rm -f "$T/aot_compile_$art"
-  timeout 120 "$BIN" --compile --output="$T/aot_compile_$art" "$src" >"$src.clog" 2>&1
+  timeout 120 "$BIN" --output="$T/aot_compile_$art" "$src" >"$src.clog" 2>&1
   ARMS=$((ARMS + 1))
   if [ ! -x "$T/aot_compile_$art" ]; then
     ARM_VERDICT=COMPILE_FAIL; ARM_RC=NA

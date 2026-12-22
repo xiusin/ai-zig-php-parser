@@ -84,7 +84,7 @@ echo $sum;
 **验证**:
 ```bash
 cd /Users/tuoke/Desktop/ai-zig-php-parser/zig-php-parser
-./zig-out/bin/php-interpreter iflow_scripts/test_7.php
+./zig-out/bin/php-aot iflow_scripts/test_7.php
 # 应该输出: 6
 ```
 
@@ -140,10 +140,10 @@ zig build
 
 ```bash
 # 解释器模式
-./zig-out/bin/php-interpreter test.php
+./zig-out/bin/php-aot test.php
 
 # AOT 编译
-./zig-out/bin/php-interpreter --compile --output=/tmp/test_aot test.php
+./zig-out/bin/php-aot --output=/tmp/test_aot test.php
 /tmp/test_aot
 ```
 
@@ -151,7 +151,7 @@ zig build
 
 ```bash
 php test.php > /tmp/php_out.txt
-./zig-out/bin/php-interpreter --compile --output=/tmp/test_aot test.php
+./zig-out/bin/php-aot --output=/tmp/test_aot test.php
 /tmp/test_aot > /tmp/aot_out.txt
 diff /tmp/php_out.txt /tmp/aot_out.txt
 ```
@@ -182,7 +182,7 @@ diff /tmp/php_out.txt /tmp/aot_out.txt
 ### 查看 IR
 
 ```bash
-./zig-out/bin/php-interpreter --compile --dump-ir test.php 2>&1 | grep -A 20 "=== IR Dump ==="
+./zig-out/bin/php-aot --dump-ir test.php 2>&1 | grep -A 20 "=== IR Dump ==="
 ```
 
 ### 查看生成的代码
@@ -194,7 +194,7 @@ cat .zigphp_aot_build/main.zig
 ### 查看编译错误
 
 ```bash
-./zig-out/bin/php-interpreter --compile --output=/tmp/test_aot test.php 2>&1 | grep "error:"
+./zig-out/bin/php-aot --output=/tmp/test_aot test.php 2>&1 | grep "error:"
 ```
 
 ---

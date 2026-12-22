@@ -3,7 +3,7 @@
 # 判据一：回落支逐枚归属到「所在函数入口」⇒ 区分具名方法 vs 闭包/动态载体。
 # 判据二：同脚本内 make_ref 的发射数量与样例 ⇒ 装填侧是否已在具名路径生效。
 cd /Users/wangjianjun/products/parser || exit 1
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PASS_DIR="fuzzy_scripts_720/pass"
 OUT="fuzzy_scripts_720/tmp/c004_hface_tmp.tsv"
 ERR="/tmp/c004_hface.err"
@@ -19,7 +19,7 @@ for name in f042_array_functions_full f044_json_deepops_merge_diff \
             f102_memory_gc_marksweep_refcount_gen f105_db_index_btree_hash_queryplan \
             f177_graph_traversal_dfs_bfs; do
   f="$PASS_DIR/$name.php"
-  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --compile --no-debug-info "$f" 2>"$ERR" >/dev/null
+  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --no-debug-info "$f" 2>"$ERR" >/dev/null
   rc=$?
   d=$(awk '/preserved/ {print $NF; exit}' "$ERR")
   if [ $rc -ne 0 ] || [ -z "$d" ] || [ ! -f "$d/main.zig" ]; then

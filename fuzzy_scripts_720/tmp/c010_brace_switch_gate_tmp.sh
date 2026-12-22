@@ -30,14 +30,14 @@
 #   AOT_ONLY_RED_COMPILE  = PHP 通过而 AOT 拒绝编译 ⇒ **硬守卫列，必须恒 0**（真功能缺口）
 #   AOT_ONLY_RED_RUN      = PHP 通过而 AOT 运行 rc≠0 或输出 Fatal/Parse ⇒ **硬守卫列，必须恒 0**
 #   ★ 「AOT 拒 ≠ 红」＝PHP 同拒记 BOTH_REJECT；「旧表结构不可判向时，禁止用人工回读某一列代替修门」
-#   ★ 编译失败判据取「产物不可执行」不取 rc（记忆规则 21：--compile 解析失败仍 rc=0 且无产物）
+#   ★ 编译失败判据取「产物不可执行」不取 rc（记忆规则 21：解析失败仍 rc=0 且无产物）
 #
 # 纪律：仓库根执行；全命令带 timeout；产物名 aot_compile_*；探针 .php 写在 mktemp 目录并随 trap 删除，
 #   语料 .php 源零删除（§七-9）；**零 src/ 改动**（本门为落地前置取证，落地须老铁点头）。
 #   冒烟通道 ONLY=k_empty,k_stmt_before_case ⇒ 改写 .smoke.tsv，**绝不覆盖**注册读数表。
 set -u
 cd "$(dirname "$0")/../.." || exit 1
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP="/opt/homebrew/bin/php"
 OUT="fuzzy_scripts_720/tmp/c010_brace_switch_tmp.tsv"
 ONLY="${ONLY:-}"
@@ -107,7 +107,7 @@ while IFS='|' read -r sid stpl; do
   php_err=0
   if [ "$prc" != 0 ] || grep -qE 'Parse error|syntax error|Fatal error' "$T/$sid.php.out"; then php_err=1; fi
 
-  timeout 120 "$BIN" --compile --no-debug-info --output="$T/aot_compile_c010k_${sid}_tmp" "$SRC" >"$T/$sid.clog" 2>&1
+  timeout 120 "$BIN" --no-debug-info --output="$T/aot_compile_c010k_${sid}_tmp" "$SRC" >"$T/$sid.clog" 2>&1
   if [ ! -x "$T/aot_compile_c010k_${sid}_tmp" ]; then
     aot_l=$(normlog < "$T/$sid.clog" | jlines)
     # ★ 判向：AOT 拒 ≠ 红。PHP 同拒 ⇒ 收敛（BOTH_REJECT）；PHP 通过而 AOT 拒 ⇒ 真回归（硬守卫列）

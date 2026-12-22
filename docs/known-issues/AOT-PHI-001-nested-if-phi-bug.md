@@ -158,7 +158,7 @@ echo $result . "\n";
 EOF
 
 # 编译并运行
-./zig-out/bin/php-interpreter --compile --output=/tmp/test_phi /tmp/test_phi_bug.php
+./zig-out/bin/php-aot --output=/tmp/test_phi /tmp/test_phi_bug.php
 /tmp/test_phi
 
 # 期望输出: even,odd,even,odd,even

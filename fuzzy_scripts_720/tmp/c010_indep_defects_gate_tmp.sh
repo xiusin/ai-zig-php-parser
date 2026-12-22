@@ -19,7 +19,7 @@
 #   全命令带 timeout；产物名 aot_compile_*。
 set -u
 cd "$(dirname "$0")/../.." || exit 1
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP="/opt/homebrew/bin/php"
 OUT="fuzzy_scripts_720/tmp/c010_indep_defects_tmp.tsv"
 T=$(mktemp -d /tmp/c010d8.XXXXXX)
@@ -75,7 +75,7 @@ for s in d1a d1b d1c d1d d2a d3a d3b d3h d5a d5b d6a d6b d7a d7b; do
   if [ -z "$ph" ]; then
     printf '%s\tBAD_PROBE_PHP_EMPTY\n' "$s" >> "$OUT"; bad_probe=$((bad_probe+1)); continue
   fi
-  timeout 120 "$BIN" --compile --no-debug-info --output="$T/aot_compile_${s}_tmp" "$f" >"$T/${s}.clog" 2>&1
+  timeout 120 "$BIN" --no-debug-info --output="$T/aot_compile_${s}_tmp" "$f" >"$T/${s}.clog" 2>&1
   if [ -x "$T/aot_compile_${s}_tmp" ]; then
     ao=$(timeout 10 "$T/aot_compile_${s}_tmp" 2>&1 | norm)
     cls=$(classify "$ph" "$ao")

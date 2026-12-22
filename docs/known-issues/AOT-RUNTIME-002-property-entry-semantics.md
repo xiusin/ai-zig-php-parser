@@ -5,13 +5,13 @@
 **性质**: 运行时侧为主（`src/aot/runtime_lib_template.zig` 属性写入/读取入口）；**G4-c 成因在发射侧**（`native_linker.zig:24249-24252` 的 scope 注入）⇒ 不能只靠模板收口；**G4-f 成因已由任务 #117 实测更正为「IR 生成侧 + 模板侧」两处**（`ir_generator.zig` 七处写/引用源站点缺 `$` 前缀分支 ⇒ 交出字面 `"$cls"`；`php_get_static_property_dynamic:20200` 的对象入参支缺）⇒ 原先「`native_linker.zig` 写侧动态类名 helper 缺失」的措辞不精确，`ClassNotFound` 的制造者是 **IR 站点**而非发射器
 **状态**: **OPEN（实例侧三组逐形实测；G3 机制已于任务 #115 取证到行（§3 G3 四步链 + 5/5 侧门复现）；静态入口族 G4 已由任务 #116 逐形实测（侧门 C 9 形 + 2 枚替身探针），并否证了「静态侧同形 G3」的预期；G4-f 已由任务 #117 归因到行（侧门 D 9 形 + 生成码实参字面量通道 ⇒ 双成因见 §3 G4-f 节，「parser 把变量名当类名」候选已否证）；修复涉及语义改动 + 消息文本变更 + 发射侧 scope 形态，按宪法 §六 待老铁裁决，未动一字节源码）**
 **发现日期**: 2026-10-07（任务 #114，语料 `f004_oop_deep_inheritance_magic.php` 被官方回归 SKIP 后的覆盖回收；G4 于同日晚些由 #116 按 §7 第 2 项立族）
-**触发档**: 默认档（`--compile --no-debug-info`），无需抬档
+**触发档**: 默认档（`--no-debug-info`），无需抬档
 
 **代次锚点（本轮实测，非记忆）**
 
 | 资产 | md5 | 行数 |
 |---|---|---|
-| `zig-out/bin/php-interpreter` | `1f15e4ce9b5c9cdaaef7cabf5efb9c76` | — |
+| `zig-out/bin/php-aot` | `1f15e4ce9b5c9cdaaef7cabf5efb9c76` | — |
 | `src/aot/runtime_lib_template.zig` | `008b7b639f1069cb73e443064e115ed1` | 30810 |
 | `src/aot/native_linker.zig` | `fbe6382a2e0904b6740d771b88c409c7` | 32797 |
 | `src/aot/ir_generator.zig`（G4-f 的 6 处 `.static_property_set` 发射站点 + 1 处引用赋值源站点所在文件，任务 #116 实测代次、#117 逐站点归因于同代次） | `cb53c2da7d4fe2e1f62b728511f7c3ea` | 9732 |

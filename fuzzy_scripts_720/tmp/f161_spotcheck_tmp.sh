@@ -7,7 +7,7 @@ PASS=0; FAIL=0; CANARY=0
 for f in "$@"; do
   base=$(basename "$f" .php)
   rm -f "aot_compile_$base" "$(dirname "$f")/aot_compile_$base"
-  timeout 120 zig-out/bin/php-interpreter --compile --no-debug-info "$f" > "$LOGDIR/$base.clog" 2>&1
+  timeout 120 zig-out/bin/php-aot --no-debug-info "$f" > "$LOGDIR/$base.clog" 2>&1
   cexit=$?
   if grep -q "AOT-CANARY" "$LOGDIR/$base.clog"; then
     echo "$base CANARY_FIRE:"; grep "AOT-CANARY" "$LOGDIR/$base.clog"; CANARY=$((CANARY+1))

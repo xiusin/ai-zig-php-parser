@@ -4,7 +4,7 @@ set -uo pipefail
 
 SCRIPT_DIR="/Users/tuoke/Desktop/ai-zig-php-parser"
 MULTI_DIR="$SCRIPT_DIR/multi_file_projects"
-INTERPRETER="$SCRIPT_DIR/zig-out/bin/php-interpreter"
+INTERPRETER="$SCRIPT_DIR/zig-out/bin/php-aot"
 TEMP_DIR="/tmp/aot_multi_$$"
 REPORT_FILE="$MULTI_DIR/multi_report.md"
 
@@ -43,7 +43,7 @@ for project_dir in "$MULTI_DIR"/*/; do
 
     # AOT 编译
     aot_binary="$TEMP_DIR/aot_compile_${project_name}"
-    compile_output=$(timeout 120 "$INTERPRETER" --compile --output="$aot_binary" "$entry" 2>&1)
+    compile_output=$(timeout 120 "$INTERPRETER" --output="$aot_binary" "$entry" 2>&1)
     compile_exit=$?
 
     if [ $compile_exit -ne 0 ]; then

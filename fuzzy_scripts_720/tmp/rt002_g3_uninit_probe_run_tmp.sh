@@ -18,7 +18,7 @@
 #   4) 产物名 aot_compile_*，且不落在源目录
 set -u
 cd "$(dirname "$0")/../.." || exit 1
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP="/opt/homebrew/bin/php"
 OUT="fuzzy_scripts_720/tmp/rt002_g3_uninit_tmp.tsv"
 T=$(mktemp -d /tmp/rt002g3u.XXXXXX)
@@ -77,7 +77,7 @@ for s in g3_uninit_polluted g3_uninit_clean; do
   body_for "$s" >> "$SRC"
   echo 'echo "DONE\n";' >> "$SRC"
 
-  if ! timeout 120 "$BIN" --compile --output="$T/aot_compile_g3u_${s}_tmp" "$SRC" >"$T/$s.compile.log" 2>&1; then
+  if ! timeout 120 "$BIN" --output="$T/aot_compile_g3u_${s}_tmp" "$SRC" >"$T/$s.compile.log" 2>&1; then
     echo "$s|php_rc=NA|aot_rc=NA|COMPILE_FAIL|- $(tail -3 "$T/$s.compile.log" | tr '\n' '|')" >> "$OUT"
     CF_N=$((CF_N + 1))
     continue

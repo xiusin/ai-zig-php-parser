@@ -29,42 +29,28 @@ const Allocator = std.mem.Allocator;
 // ============================================================================
 
 /// 语法模式枚举
-/// Defines the syntax style for variable declarations and property access
+/// 仅支持 PHP 语法
 pub const SyntaxMode = enum {
     /// PHP 风格: $var, $obj->prop, $obj->method()
     php,
-    /// Go 风格: var, obj.prop, obj.method()
-    go,
 
-    /// Parse a syntax mode from a string
-    /// Returns null if the string doesn't match any valid mode
     pub fn fromString(str: []const u8) ?SyntaxMode {
         if (std.mem.eql(u8, str, "php")) return .php;
-        if (std.mem.eql(u8, str, "go")) return .go;
         return null;
     }
 
-    /// Convert the syntax mode to its string representation
     pub fn toString(self: SyntaxMode) []const u8 {
         return switch (self) {
             .php => "php",
-            .go => "go",
         };
     }
 };
 
 /// 语法模式配置
-/// Configuration for syntax mode behavior
 pub const SyntaxConfig = struct {
-    /// The active syntax mode
     mode: SyntaxMode = .php,
-    /// 是否允许混合模式（文件级别切换）
-    allow_mixed_mode: bool = true,
-    /// 错误消息使用的语法风格
     error_display_mode: SyntaxMode = .php,
 
-    /// Initialize a SyntaxConfig with the specified mode
-    /// Sets error_display_mode to match the specified mode
     pub fn init(mode: SyntaxMode) SyntaxConfig {
         return .{
             .mode = mode,
@@ -72,14 +58,8 @@ pub const SyntaxConfig = struct {
         };
     }
 
-    /// Check if the current mode is PHP
     pub fn isPhpMode(self: SyntaxConfig) bool {
         return self.mode == .php;
-    }
-
-    /// Check if the current mode is Go
-    pub fn isGoMode(self: SyntaxConfig) bool {
-        return self.mode == .go;
     }
 };
 
@@ -1417,40 +1397,16 @@ test "CompileOptions default syntax mode is PHP" {
     try std.testing.expectEqual(SyntaxMode.php, opts.syntax_mode);
 }
 
-test "CompileOptions with Go syntax mode" {
-    const opts = CompileOptions{
-        .input_file = "test.php",
-        .syntax_mode = .go,
-    };
-    try std.testing.expectEqual(SyntaxMode.go, opts.syntax_mode);
-}
-
 test "AOTCompiler initializes syntax config from options" {
     const allocator = std.testing.allocator;
 
-    // Test with PHP mode
-    {
-        const opts = CompileOptions{
-            .input_file = "test.php",
-            .syntax_mode = .php,
-        };
-        var aot_compiler = try AOTCompiler.init(allocator, undefined, opts);
-        defer aot_compiler.deinit();
+    const opts = CompileOptions{
+        .input_file = "test.php",
+        .syntax_mode = .php,
+    };
+    var aot_compiler = try AOTCompiler.init(allocator, undefined, opts);
+    defer aot_compiler.deinit();
 
-        try std.testing.expectEqual(SyntaxMode.php, aot_compiler.getSyntaxMode());
-        try std.testing.expect(aot_compiler.getSyntaxConfig().isPhpMode());
-    }
-
-    // Test with Go mode
-    {
-        const opts = CompileOptions{
-            .input_file = "test.php",
-            .syntax_mode = .go,
-        };
-        var aot_compiler = try AOTCompiler.init(allocator, undefined, opts);
-        defer aot_compiler.deinit();
-
-        try std.testing.expectEqual(SyntaxMode.go, aot_compiler.getSyntaxMode());
-        try std.testing.expect(aot_compiler.getSyntaxConfig().isGoMode());
-    }
+    try std.testing.expectEqual(SyntaxMode.php, aot_compiler.getSyntaxMode());
+    try std.testing.expect(aot_compiler.getSyntaxConfig().isPhpMode());
 }

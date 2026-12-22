@@ -104,6 +104,6 @@
 php tests/aot/benchmark_performance.php
 
 # AOT 基准
-./zig-out/bin/php-interpreter --compile tests/aot/benchmark_performance.php
+./zig-out/bin/php-aot tests/aot/benchmark_performance.php
 ./benchmark_performance
 ```

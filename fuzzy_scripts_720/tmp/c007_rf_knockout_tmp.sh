@@ -18,12 +18,12 @@ cd /Users/wangjianjun/products/parser || exit 1
 
 PASS_DIR="fuzzy_scripts_720/pass"
 BASELINE="fuzzy_scripts_720/baseline_main_zig_md5.tsv"
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP_BIN="/opt/homebrew/bin/php"
 WORK="/tmp/c007_ko_work"
 TSV="fuzzy_scripts_720/tmp/c007_rf_knockout_tmp.tsv"
 HDR="fuzzy_scripts_720/tmp/c007_rf_knockout_tmp_hdr.txt"
-FLAGS=(--compile --no-debug-info --optimize=release-fast
+FLAGS=(--no-debug-info --optimize=release-fast
        --aot-disable-pass=inline --aot-disable-pass=typespec --aot-disable-pass=licm
        --aot-max-iterations=1 --aot-inline-threshold=5)
 rm -rf "$WORK"

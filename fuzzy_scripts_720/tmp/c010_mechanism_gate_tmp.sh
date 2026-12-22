@@ -52,7 +52,7 @@
 #   6) 本门**只测不修**：`--compile` 遇 Parse error 仍 rc=0 且无产物 ⇒ 编译失败判据取「产物不可执行」
 set -u
 cd "$(dirname "$0")/../.." || exit 1
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP="/opt/homebrew/bin/php"
 OUT="fuzzy_scripts_720/tmp/c010_mechanism_tmp.tsv"
 T=$(mktemp -d /tmp/c010mech.XXXXXX)
@@ -104,7 +104,7 @@ for s in m_echo_bare_ctl m_echo_bare_title m_echo_paren_title \
   body_for "$s" >> "$SRC"
 
   BEFORE=$(ls -d .zigphp_aot_build_* 2>/dev/null | tr '\n' ' ')
-  timeout 120 env ZIGPHP_AOT_KEEP_TEMP=1 "$BIN" --compile --output="$T/aot_compile_c010_${s}_tmp" "$SRC" >"$T/$s.compile.log" 2>&1
+  timeout 120 env ZIGPHP_AOT_KEEP_TEMP=1 "$BIN" --output="$T/aot_compile_c010_${s}_tmp" "$SRC" >"$T/$s.compile.log" 2>&1
   GEN=""
   for d in $(ls -d .zigphp_aot_build_* 2>/dev/null | tr '\n' ' '); do
     case " $BEFORE " in *" $d "*) continue ;; esac

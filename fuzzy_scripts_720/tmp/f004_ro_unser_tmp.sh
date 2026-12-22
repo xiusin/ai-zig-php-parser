@@ -2,14 +2,14 @@
 # 任务 #114（2026-10-07）永久 harness：f004 语料 SKIP 的覆盖回收 + readonly 强制归属实测
 # 通道 = 单文件 $argv[1] 选形 ⇒ 一次编译、三形运行（fatal 形进程被杀，逐形编译在此族不可行）
 # 坑（固化，勿删）：
-#   1) 编译必须用官方回归同档命令（--compile --output），产物名 aot_compile_* 且不得落在源目录
+#   1) 编译必须用官方回归同档命令（--output），产物名 aot_compile_* 且不得落在源目录
 #   2) 三形共用一次编译 ⇒ PHP 侧与 AOT 侧都要逐形跑，禁止只跑 valid 就宣布等值
 #   3) fatal 形两侧 exit=255 ⇒ 等值判据只能取「stdout 归一化后逐字节」，禁拿 exit 码当同一性判据
 #   4) 错误消息里的声明类 vs 实例类差异属消息文本面，不被 §七-5（栈行号豁免）覆盖，必须单列
 set -u
 cd "$(dirname "$0")/../.." || exit 1
 P="fuzzy_scripts_720/tmp"
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PROBE="$P/f004_ro_unser_tmp.php"
 OUT="$P/f004_ro_unser_tmp.tsv"
 PHP="/opt/homebrew/bin/php"
@@ -24,7 +24,7 @@ START=$(date +%s)
   echo "# columns: shape|php|aot|verdict|msg_class_diff"
 } > "$OUT"
 
-timeout 120 "$BIN" --compile --output="$T/aot_compile_f004_ro_unser_tmp" "$PROBE" >"$T/compile.log" 2>&1
+timeout 120 "$BIN" --output="$T/aot_compile_f004_ro_unser_tmp" "$PROBE" >"$T/compile.log" 2>&1
 CRC=$?
 echo "COMPILE rc=$CRC" >> "$OUT"
 if [ "$CRC" -ne 0 ]; then

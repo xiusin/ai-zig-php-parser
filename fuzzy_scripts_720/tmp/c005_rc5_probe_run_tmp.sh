@@ -8,11 +8,11 @@
 # 非等值门，不并入 17 形等值门（避免追溯性改变 RC-4 验收记录）。
 cd /Users/wangjianjun/products/parser || exit 1
 PHP=/opt/homebrew/bin/php
-BIN=./zig-out/bin/php-interpreter
+BIN=./zig-out/bin/php-aot
 f=c005_rc5_merge_loss_tmp
 src="fuzzy_scripts_720/tmp/$f.php"
 out="/tmp/aot_compile_$f"
-timeout 300 "$BIN" --compile --no-debug-info --output="$out" "$src" 2>/tmp/aotc_$f.err
+timeout 300 "$BIN" --no-debug-info --output="$out" "$src" 2>/tmp/aotc_$f.err
 rc_c=$?
 if [ $rc_c -ne 0 ]; then
   echo "COMPILE_FAIL|$f|rc=$rc_c"

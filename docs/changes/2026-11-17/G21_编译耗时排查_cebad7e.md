@@ -68,7 +68,7 @@ flowchart LR
   - `global_get` / `global_get_dynamic` 在优化器中判无副作用 ⇒ **未被使用的全局读的告警可能被 DCE**。探针应使用读取结果，或把读放在有副作用的语句中。
   - 编译器 >200KB 切 `ReleaseFast` 的启发式意味着「探针体积」会非线性影响编译时间，探针应控制 `__main__` 规模。
 - **复测路径（体验流程）**：
-  1. `time timeout 600 ./zig-out/bin/php-interpreter --compile co_accept21_codegen_regressions.php --output=/tmp/aot_compile_g21` ⇒ ~160s；
+  1. `time timeout 600 ./zig-out/bin/php-aot co_accept21_codegen_regressions.php --output=/tmp/aot_compile_g21` ⇒ ~160s；
   2. 运行产物 ⇒ 49 个 `ok` + `G21 DONE`。
 
 ## 7. 遗留问题 / 潜在问题

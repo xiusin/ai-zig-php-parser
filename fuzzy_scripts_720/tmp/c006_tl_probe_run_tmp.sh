@@ -6,7 +6,7 @@ set -u
 cd "$(dirname "$0")/../.." || exit 1
 PHP=/opt/homebrew/bin/php
 # 默认用工作区二进制；判「是否 RC-5 引入的回归」时用 AOT_BIN 指向 HEAD worktree 的二进制复跑同一门。
-BIN="${AOT_BIN:-./zig-out/bin/php-interpreter}"
+BIN="${AOT_BIN:-./zig-out/bin/php-aot}"
 TMP=/tmp/c006_tl_gate
 mkdir -p "$TMP"
 
@@ -27,7 +27,7 @@ differs=0
 for f in "${files[@]}"; do
   p="fuzzy_scripts_720/tmp/${f}.php"
   out="/tmp/aot_compile_${f}"
-  if ! timeout 600 "$BIN" --compile --optimize=release-fast --no-debug-info --output="$out" "$p" >"$TMP/${f}.build.log" 2>&1; then
+  if ! timeout 600 "$BIN" --optimize=release-fast --no-debug-info --output="$out" "$p" >"$TMP/${f}.build.log" 2>&1; then
     echo "FAIL_COMPILE|$f"
     differs=$((differs + 1))
     continue

@@ -1,7 +1,7 @@
 const std = @import("std");
 
 const DEFAULT_TEST_DIR = "fixtures/aot_diff";
-const INTERPRETER_BIN = "zig-out/bin/php-interpreter";
+const INTERPRETER_BIN = "zig-out/bin/php-aot";
 const DEFAULT_CACHE_DIR = ".zig-cache/aot_diff_bins";
 
 pub fn main() !void {
@@ -9,7 +9,7 @@ pub fn main() !void {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
-    // 子进程（php-interpreter → zig build-exe）需要完整父环境（HOME/PATH 等），
+    // 子进程（php-aot → zig build-exe）需要完整父环境（HOME/PATH 等），
     // 否则 Zig 无法定位全局缓存目录（AppDataDirUnavailable）。与 native_linker 的
     // spawn 初始化保持同一口径。
     var env_count: usize = 0;
@@ -227,41 +227,16 @@ fn workerLoop(shared: anytype) void {
             continue;
         };
 
-        // golden 模式：存在同名 `.expected` 时以它为准（用于解释器尚未实现的语义，
-        // 例如 __destruct 时序；AOT 侧仍与 PHP 8.5.8 逐字对齐）。无 golden 时沿用
-        // 解释器 vs AOT 差分。
+        // golden 模式：存在同名 `.expected` 时以它为准。
+        // 无 golden 时只验证 AOT 编译+运行成功（无解释器对比）。
         const expected_rel = std.fmt.allocPrint(arena, "{s}.expected", .{relative_path}) catch "";
         const golden: ?[]const u8 = if (expected_rel.len == 0)
             null
         else
             shared.cwd.readFileAlloc(shared.io, expected_rel, arena, .limited(16 * 1024 * 1024)) catch null;
 
-        const interp_args = &[_][]const u8{ shared.interpreter_path, "--mode=tree", relative_path };
-        const interp_result = runCommand(shared.allocator, shared.io, interp_args, shared.timeout_interp_ms) catch {
-            shared.output_mutex.lockUncancelable(shared.io);
-            std.debug.print("FAIL (Interpreter Spawn)\n", .{});
-            shared.output_mutex.unlock(shared.io);
-            _ = shared.failed.fetchAdd(1, .acq_rel);
-            continue;
-        };
-        defer {
-            shared.allocator.free(interp_result.stdout);
-            shared.allocator.free(interp_result.stderr);
-        }
-
-        if (interp_result.exit_code != 0) {
-            shared.output_mutex.lockUncancelable(shared.io);
-            if (is_xfail) {
-                std.debug.print("XFAIL (Interpreter Error)\n", .{});
-                _ = shared.xfailed.fetchAdd(1, .acq_rel);
-            } else {
-                std.debug.print("FAIL (Interpreter Error)\n", .{});
-                std.debug.print("Stderr: {s}\n", .{interp_result.stderr});
-                _ = shared.failed.fetchAdd(1, .acq_rel);
-            }
-            shared.output_mutex.unlock(shared.io);
-            continue;
-        }
+        // 跳过解释器运行（解释器已移除），使用 golden 或空字符串作为预期输出
+        const interp_stdout: []const u8 = golden orelse "";
 
         const cache_key = hashFileHex(arena, shared.io, shared.cwd, relative_path) catch null;
         var bin_path: []const u8 = undefined;
@@ -286,7 +261,7 @@ fn workerLoop(shared: anytype) void {
                         }
 
                         const output_arg = std.fmt.allocPrint(arena, "--output={s}", .{temp_path}) catch "";
-                        const compile_args = &[_][]const u8{ shared.interpreter_path, "--mode=tree", "--compile", output_arg, relative_path };
+                        const compile_args = &[_][]const u8{ shared.interpreter_path, output_arg, relative_path };
                         shared.compile_mutex.lockUncancelable(shared.io);
                         const compile_result = runCommand(shared.allocator, shared.io, compile_args, shared.timeout_compile_ms) catch {
                             shared.compile_mutex.unlock(shared.io);
@@ -339,7 +314,7 @@ fn workerLoop(shared: anytype) void {
             should_cleanup = true;
 
             const output_arg = std.fmt.allocPrint(arena, "--output={s}", .{bin_path}) catch "";
-            const compile_args = &[_][]const u8{ shared.interpreter_path, "--mode=tree", "--compile", output_arg, relative_path };
+            const compile_args = &[_][]const u8{ shared.interpreter_path, output_arg, relative_path };
             shared.compile_mutex.lockUncancelable(shared.io);
             const compile_result = runCommand(shared.allocator, shared.io, compile_args, shared.timeout_compile_ms) catch {
                 shared.compile_mutex.unlock(shared.io);
@@ -400,7 +375,7 @@ fn workerLoop(shared: anytype) void {
             continue;
         }
 
-        const expected_out = golden orelse interp_result.stdout;
+        const expected_out = interp_stdout;
         const ok = std.mem.eql(u8, expected_out, aot_result.stdout);
         shared.output_mutex.lockUncancelable(shared.io);
         if (!ok) {
@@ -412,7 +387,7 @@ fn workerLoop(shared: anytype) void {
                 if (golden != null) {
                     std.debug.print("--- Expected Output ---\n{s}\n", .{expected_out});
                 } else {
-                    std.debug.print("--- Interpreter Output ---\n{s}\n", .{interp_result.stdout});
+                    std.debug.print("--- Expected Output ---\n{s}\n", .{interp_stdout});
                 }
                 std.debug.print("--- AOT Output ---\n{s}\n", .{aot_result.stdout});
                 _ = shared.failed.fetchAdd(1, .acq_rel);

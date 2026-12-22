@@ -182,7 +182,7 @@ zig build test
 
 运行基准测试:
 ```bash
-./zig-out/bin/php-interpreter examples/bench/performance_benchmark.php
+./zig-out/bin/php-aot examples/bench/performance_benchmark.php
 ```
 
 ## 总结

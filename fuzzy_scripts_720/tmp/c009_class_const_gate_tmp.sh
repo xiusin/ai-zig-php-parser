@@ -11,7 +11,7 @@
 #   3) 判据 = 归一化合并 stdout+stderr 逐字节；exit 码只记录（B 形两侧 255）
 set -u
 cd "$(dirname "$0")/../.." || exit 1
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP="/opt/homebrew/bin/php"
 P="fuzzy_scripts_720/tmp"
 OUT="$P/c009_class_const_gate_tmp.tsv"
@@ -32,7 +32,7 @@ SAME_N=0; DIFF_N=0; CF_N=0; PROBE_N=0
 for f in c009_a_parent_class_tmp c009_b_no_parent_tmp c009_c_var_class_tmp c009_d_str_class_tmp; do
   PROBE_N=$((PROBE_N + 1))
   SRC="$P/$f.php"
-  if ! timeout 120 "$BIN" --compile --output="$T/aot_compile_$f" "$SRC" >"$T/$f.compile.log" 2>&1; then
+  if ! timeout 120 "$BIN" --output="$T/aot_compile_$f" "$SRC" >"$T/$f.compile.log" 2>&1; then
     echo "$f|php_rc=NA|aot_rc=NA|COMPILE_FAIL|-||- $(tail -3 "$T/$f.compile.log" | tr '\n' '|')" >> "$OUT"
     CF_N=$((CF_N + 1))
     continue

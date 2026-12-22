@@ -2,7 +2,7 @@
 # CODEGEN-007 release-fast 红形的默认档对照臂（任务 #94 第二阶段，只读、零源码改动）
 #
 # 目的：release-fast 面 sweep（c007_releasefast_face_tmp.sh）测得 19 枚红形（17 DIFF + 2 RUNTIME_FAIL）。
-#   本脚本用**完全相同的归一化判据**在默认档（`--compile --no-debug-info`，不带 --optimize）复跑这 19 枚，
+#   本脚本用**完全相同的归一化判据**在默认档（`--no-debug-info`，不带 --optimize）复跑这 19 枚，
 #   同时抓 zig build-exe 的 `-O` 旗标与 main.zig 字节数 ⇒
 #   (1) 证明红-绿差由档造成，而非语料本底已红；
 #   (2) 证明两臂 `-O` 相同（>200KB 尺寸规则把默认档也抬到 ReleaseFast）⇒ 漂移只归因 IR pass 集。
@@ -10,7 +10,7 @@
 cd /Users/wangjianjun/products/parser || exit 1
 
 PASS_DIR="fuzzy_scripts_720/pass"
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP_BIN="/opt/homebrew/bin/php"
 WORK="/tmp/c007_rf_ctrl"
 TSV="fuzzy_scripts_720/tmp/c007_rf_control_tmp.tsv"
@@ -40,7 +40,7 @@ for name in $NAMES; do
   php_out=$(timeout 10 "$PHP_BIN" "$f" 2>&1)
   c_err="$WORK/${name}.cerr"
   out_bin="$WORK/aot_compile_${name}"
-  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --compile --no-debug-info --output="$out_bin" "$f" >"$c_err" 2>&1
+  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --no-debug-info --output="$out_bin" "$f" >"$c_err" 2>&1
   c_rc=$?
   tdir=$(awk '/preserved/ {print $NF; exit}' "$c_err")
   oflag=$(grep -o -m1 -- '-O[A-Za-z]*' "$c_err")

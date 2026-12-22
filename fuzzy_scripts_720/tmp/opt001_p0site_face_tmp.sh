@@ -29,7 +29,7 @@
 #   全部命令带 `timeout`；工作区收尾按显式路径删除。
 cd /Users/wangjianjun/products/parser || exit 1
 
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 SRC_DIR="fuzzy_scripts_720/pass"
 TMP_DIR="fuzzy_scripts_720/tmp"
 TSV="$TMP_DIR/opt001_p0site_face_tmp.tsv"
@@ -79,10 +79,10 @@ for n in $names; do
   [ -f "$src" ] || { echo "$n|P0SITE|-|-|SRC_MISSING" >> "$TSV"; c_err=$((c_err+1)); echo "  [$n] SRC_MISSING"; continue; }
   rt=$(rt_get "$n"); l2=$(l2_get "$n"); bo=$(base_get "$n")
 
-  timeout 300 "$BIN" --compile --no-debug-info --no-link \
+  timeout 300 "$BIN" --no-debug-info --no-link \
     --output="$WORK/aot_compile_${n}_on" --emit-ir="$WORK/ir_${n}_on.txt" "$src" >"$WORK/${n}_on.cerr" 2>&1
   rc_on=$?
-  timeout 300 "$BIN" --compile --no-debug-info --no-link --aot-disable-pass=cfg-cleanup \
+  timeout 300 "$BIN" --no-debug-info --no-link --aot-disable-pass=cfg-cleanup \
     --output="$WORK/aot_compile_${n}_nc" --emit-ir="$WORK/ir_${n}_nc.txt" "$src" >"$WORK/${n}_nc.cerr" 2>&1
   rc_nc=$?
 

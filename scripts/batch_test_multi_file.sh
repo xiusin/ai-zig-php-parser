@@ -11,7 +11,7 @@
 # 多文件项目编译较慢，建议超时 300s
 
 BASE_DIR="fuzzy_scripts_73/multi_file"
-INTERPRETER="zig-out/bin/php-interpreter"
+INTERPRETER="zig-out/bin/php-aot"
 RESULTS_FILE="/tmp/aot_multi_file_results.txt"
 
 # 需要测试的项目列表（有 main.php 入口的）
@@ -83,7 +83,7 @@ for project in "${PROJECTS[@]}"; do
     TOTAL=$((TOTAL + 1))
 
     # 编译（带超时）
-    compile_output=$(timeout 60 $INTERPRETER --compile --no-debug-info "$main_file" 2>&1)
+    compile_output=$(timeout 60 $INTERPRETER --no-debug-info "$main_file" 2>&1)
     compile_rc=$?
 
     if [ $compile_rc -ne 0 ]; then

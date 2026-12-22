@@ -2,7 +2,7 @@
 # AOT-REF-004 §7.2 永久 harness（禁删）：uasort / uksort / array_map / array_filter 引用形参实测面
 #
 # 口径：
-#   1) 一次编译（冻结二进制 ./zig-out/bin/php-interpreter，默认 --compile --no-debug-info）
+#   1) 一次编译（冻结二进制 ./zig-out/bin/php-aot，默认 --no-debug-info）
 #   2) 逐形运行 15 形（崩溃形杀进程 ⇒ 必须逐次运行，禁止串行管道）
 #   3) 同形跑系统 PHP 真值（/opt/homebrew/bin/php），stdout 与 stderr 分离取数
 #   4) ⚠ 判据：三枚排序派发器均走 quickSort（runtime_lib_template.zig :22521/:22545/:22566）
@@ -21,14 +21,14 @@ T0=$(date +%s)
 {
   echo "# REF-004 §7.2 uasort/uksort/map/filter 引用形参实测面"
   echo "# generated=$(date '+%Y-%m-%d %H:%M:%S')"
-  echo "# php_interpreter_md5=$(md5 -q ./zig-out/bin/php-interpreter)"
+  echo "# php_interpreter_md5=$(md5 -q ./zig-out/bin/php-aot)"
   echo "# native_linker_md5=$(md5 -q src/aot/native_linker.zig)"
   echo "# runtime_lib_template_md5=$(md5 -q src/aot/runtime_lib_template.zig)"
   echo "# probe_md5=$(md5 -q "$P")"
   echo "# columns: shape|side|rc|stdout_sha|warn_lines|first_err"
 } > "$TSV"
 
-timeout 600 ./zig-out/bin/php-interpreter --compile --no-debug-info --output="$BIN" "$P" >/tmp/c004_compile.log 2>&1
+timeout 600 ./zig-out/bin/php-aot --no-debug-info --output="$BIN" "$P" >/tmp/c004_compile.log 2>&1
 crc=$?
 echo "# compile rc=$crc bin=$BIN size=$(stat -f%z "$BIN" 2>/dev/null || echo 0)" >> "$TSV"
 

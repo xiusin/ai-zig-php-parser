@@ -15,7 +15,7 @@ cd /Users/wangjianjun/products/parser || exit 1
 
 SRC_DIR="fuzzy_scripts_720/pass"
 TMP_DIR="fuzzy_scripts_720/tmp"
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP_BIN="/opt/homebrew/bin/php"
 WORK="/tmp/opt001_cfgclean_work"
 TSV="$TMP_DIR/opt001_cfgclean_discriminant_tmp.tsv"
@@ -34,7 +34,7 @@ mkdir -p "$WORK"
   echo "bin_md5=$(md5 -q "$BIN")"
   echo "optimizer=$(md5 -q src/aot/optimizer.zig)/$(wc -l < src/aot/optimizer.zig | tr -d ' ')"
   echo "native_linker=$(md5 -q src/aot/native_linker.zig)/$(wc -l < src/aot/native_linker.zig | tr -d ' ')"
-  echo "flags=--compile --no-debug-info --optimize=release-fast --aot-disable-pass=cfg-cleanup"
+  echo "flags=--no-debug-info --optimize=release-fast --aot-disable-pass=cfg-cleanup"
   echo "control=$CONTROL"
 } > "$HDR"
 
@@ -88,7 +88,7 @@ for name in $SHAPES; do
 
   cerr="$WORK/${name}.cerr"
   out_bin="$WORK/aot_compile_${name}"
-  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --compile --no-debug-info --optimize=release-fast \
+  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --no-debug-info --optimize=release-fast \
     --aot-disable-pass=cfg-cleanup --output="$out_bin" "$f" >"$cerr" 2>&1
   c_rc=$?
   tdir=$(awk '/preserved/ {print $NF; exit}' "$cerr")

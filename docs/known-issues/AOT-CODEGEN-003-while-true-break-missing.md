@@ -166,7 +166,7 @@ if (then_is_exit_break) {
 ```bash
 cd /Users/wangjianjun/products/parser
 timeout 10 /opt/homebrew/bin/php fuzzy_scripts_720/tmp/c003_while_true_break_tmp.php
-timeout 300 ./zig-out/bin/php-interpreter --compile --no-debug-info \
+timeout 300 ./zig-out/bin/php-aot --no-debug-info \
   --output=/tmp/aot_compile_c003_while_true_break_tmp fuzzy_scripts_720/tmp/c003_while_true_break_tmp.php
 timeout 10 /tmp/aot_compile_c003_while_true_break_tmp   # RUN_RC=0，diff 与 PHP 逐字节等值
 rm -f /tmp/aot_compile_c003_while_true_break_tmp        # 编译产物用完即删

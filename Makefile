@@ -130,20 +130,20 @@ debug-run: ## 调试运行模式（带详细执行信息）
 	@echo "$(CYAN)调试运行信息:$(NC)"
 	@echo "  时间: $(shell date)"
 	@echo "  工作目录: $(shell pwd)"
-	@echo "  可执行文件: $(BUILD_DIR)/bin/php-interpreter"
-	@echo "  文件存在: $(shell if [ -f "$(BUILD_DIR)/bin/php-interpreter" ]; then echo "是"; else echo "否"; fi)"
+	@echo "  可执行文件: $(BUILD_DIR)/bin/php-aot"
+	@echo "  文件存在: $(shell if [ -f "$(BUILD_DIR)/bin/php-aot" ]; then echo "是"; else echo "否"; fi)"
 	@echo ""
 	@echo "$(YELLOW)检查可执行文件...$(NC)"
-	@if [ ! -f "$(BUILD_DIR)/bin/php-interpreter" ]; then \
+	@if [ ! -f "$(BUILD_DIR)/bin/php-aot" ]; then \
 		echo "$(RED)❌ 可执行文件不存在，请先运行 'make build'$(NC)"; \
 		exit 1; \
 	fi
 	@echo "  ✅ 可执行文件存在"
-	@echo "  📊 文件信息: $(shell ls -lh $(BUILD_DIR)/bin/php-interpreter)"
+	@echo "  📊 文件信息: $(shell ls -lh $(BUILD_DIR)/bin/php-aot)"
 	@echo ""
 	@echo "$(YELLOW)执行调试运行...$(NC)"
-	@echo "$(PURPLE)命令:$(NC) ./$(BUILD_DIR)/bin/php-interpreter --help"
-	@./$(BUILD_DIR)/bin/php-interpreter --help 2>&1 || echo "$(RED)❌ 执行失败$(NC)"
+	@echo "$(PURPLE)命令:$(NC) ./$(BUILD_DIR)/bin/php-aot --help"
+	@./$(BUILD_DIR)/bin/php-aot --help 2>&1 || echo "$(RED)❌ 执行失败$(NC)"
 	@echo ""
 	@echo "$(GREEN)✅ 调试运行完成$(NC)"
 
@@ -153,13 +153,13 @@ build: ## 构建项目（调试模式）
 	@echo "$(CYAN)构建信息:$(NC)"
 	@echo "  模式: Debug"
 	@echo "  时间: $(shell date)"
-	@echo "  目标: $(BUILD_DIR)/bin/php-interpreter"
+	@echo "  目标: $(BUILD_DIR)/bin/php-aot"
 	@echo ""
 	@echo "$(YELLOW)执行构建...$(NC)"
 	@time zig build 2>&1
-	@echo "$(GREEN)✅ 构建完成: $(BUILD_DIR)/bin/php-interpreter$(NC)"
+	@echo "$(GREEN)✅ 构建完成: $(BUILD_DIR)/bin/php-aot$(NC)"
 	@echo "$(CYAN)可执行文件信息:$(NC)"
-	@ls -lh $(BUILD_DIR)/bin/php-interpreter 2>/dev/null || echo "  ⚠️  可执行文件不存在"
+	@ls -lh $(BUILD_DIR)/bin/php-aot 2>/dev/null || echo "  ⚠️  可执行文件不存在"
 
 build-verbose: ## 构建项目（详细输出模式）
 	@echo "$(GREEN)🔨 详细构建项目 (调试模式)...$(NC)"
@@ -357,7 +357,7 @@ create-bench-script: ## 创建基准测试脚本
 	@echo 'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"' >> $(BENCH_SCRIPT)
 	@echo 'PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"' >> $(BENCH_SCRIPT)
 	@echo 'BENCH_DIR="$PROJECT_ROOT/bench_results"' >> $(BENCH_SCRIPT)
-	@echo 'PHP_INTERPRETER="$PROJECT_ROOT/zig-out/bin/php-interpreter"' >> $(BENCH_SCRIPT)
+	@echo 'PHP_INTERPRETER="$PROJECT_ROOT/zig-out/bin/php-aot"' >> $(BENCH_SCRIPT)
 	@echo 'EXAMPLES_DIR="$PROJECT_ROOT/examples"' >> $(BENCH_SCRIPT)
 	@echo '' >> $(BENCH_SCRIPT)
 	@echo 'mkdir -p "$BENCH_DIR"' >> $(BENCH_SCRIPT)
@@ -592,7 +592,7 @@ release-debug: ## 构建发布版本（调试模式）
 	@echo "  时间: $(shell date)"
 	@echo ""
 	@make build-debug
-	@echo "$(GREEN)✅ 发布版本构建完成: $(BUILD_DIR)/bin/php-interpreter$(NC)"
+	@echo "$(GREEN)✅ 发布版本构建完成: $(BUILD_DIR)/bin/php-aot$(NC)"
 
 release-fast: ## 构建发布版本（性能优化）
 	@echo "$(BLUE)🚀 构建发布版本 (ReleaseFast)...$(NC)"
@@ -602,7 +602,7 @@ release-fast: ## 构建发布版本（性能优化）
 	@echo "  时间: $(shell date)"
 	@echo ""
 	@make build-fast
-	@echo "$(GREEN)✅ 发布版本构建完成: $(BUILD_DIR)/bin/php-interpreter$(NC)"
+	@echo "$(GREEN)✅ 发布版本构建完成: $(BUILD_DIR)/bin/php-aot$(NC)"
 
 release-small: ## 构建发布版本（体积优化）
 	@echo "$(BLUE)🚀 构建发布版本 (ReleaseSmall)...$(NC)"
@@ -612,7 +612,7 @@ release-small: ## 构建发布版本（体积优化）
 	@echo "  时间: $(shell date)"
 	@echo ""
 	@make build-small
-	@echo "$(GREEN)✅ 发布版本构建完成: $(BUILD_DIR)/bin/php-interpreter$(NC)"
+	@echo "$(GREEN)✅ 发布版本构建完成: $(BUILD_DIR)/bin/php-aot$(NC)"
 
 release-all: ## 构建所有发布版本
 	@echo "$(BLUE)🚀 构建所有发布版本...$(NC)"
@@ -645,7 +645,7 @@ package-debug: ## 打包发布版本（调试模式）
 	echo ""; \
 	rm -rf "dist/$$PACKAGE_NAME"; \
 	mkdir -p "dist/$$PACKAGE_NAME"; \
-	cp "$(BUILD_DIR)/bin/php-interpreter" "dist/$$PACKAGE_NAME/"; \
+	cp "$(BUILD_DIR)/bin/php-aot" "dist/$$PACKAGE_NAME/"; \
 	cp README.md "dist/$$PACKAGE_NAME/" 2>/dev/null || true; \
 	cp LICENSE "dist/$$PACKAGE_NAME/" 2>/dev/null || true; \
 	cd dist && tar -czf "$$PACKAGE_NAME.tar.gz" "$$PACKAGE_NAME"; \
@@ -668,7 +668,7 @@ package-fast: ## 打包发布版本（性能优化）
 	echo ""; \
 	rm -rf "dist/$$PACKAGE_NAME"; \
 	mkdir -p "dist/$$PACKAGE_NAME"; \
-	cp "$(BUILD_DIR)/bin/php-interpreter" "dist/$$PACKAGE_NAME/"; \
+	cp "$(BUILD_DIR)/bin/php-aot" "dist/$$PACKAGE_NAME/"; \
 	cp README.md "dist/$$PACKAGE_NAME/" 2>/dev/null || true; \
 	cp LICENSE "dist/$$PACKAGE_NAME/" 2>/dev/null || true; \
 	cd dist && tar -czf "$$PACKAGE_NAME.tar.gz" "$$PACKAGE_NAME"; \
@@ -691,7 +691,7 @@ package-small: ## 打包发布版本（体积优化）
 	echo ""; \
 	rm -rf "dist/$$PACKAGE_NAME"; \
 	mkdir -p "dist/$$PACKAGE_NAME"; \
-	cp "$(BUILD_DIR)/bin/php-interpreter" "dist/$$PACKAGE_NAME/"; \
+	cp "$(BUILD_DIR)/bin/php-aot" "dist/$$PACKAGE_NAME/"; \
 	cp README.md "dist/$$PACKAGE_NAME/" 2>/dev/null || true; \
 	cp LICENSE "dist/$$PACKAGE_NAME/" 2>/dev/null || true; \
 	cd dist && tar -czf "$$PACKAGE_NAME.tar.gz" "$$PACKAGE_NAME"; \
@@ -739,7 +739,7 @@ cross-linux-x64: ## 交叉编译到 Linux x64
 	@echo "$(YELLOW)执行交叉编译...$(NC)"
 	@zig build -Dtarget=x86_64-linux-gnu -Doptimize=ReleaseFast --prefix cross-build/linux-x64
 	@echo "$(GREEN)✅ Linux x64 编译完成$(NC)"
-	@echo "$(CYAN)输出位置:$(NC) cross-build/linux-x64/bin/php-interpreter"
+	@echo "$(CYAN)输出位置:$(NC) cross-build/linux-x64/bin/php-aot"
 
 cross-linux-arm64: ## 交叉编译到 Linux ARM64
 	@echo "$(PURPLE)🔄 交叉编译到 Linux ARM64...$(NC)"
@@ -750,7 +750,7 @@ cross-linux-arm64: ## 交叉编译到 Linux ARM64
 	@echo "$(YELLOW)执行交叉编译...$(NC)"
 	@zig build -Dtarget=aarch64-linux-gnu -Doptimize=ReleaseFast --prefix cross-build/linux-arm64
 	@echo "$(GREEN)✅ Linux ARM64 编译完成$(NC)"
-	@echo "$(CYAN)输出位置:$(NC) cross-build/linux-arm64/bin/php-interpreter"
+	@echo "$(CYAN)输出位置:$(NC) cross-build/linux-arm64/bin/php-aot"
 
 cross-macos-x64: ## 交叉编译到 macOS x64
 	@echo "$(PURPLE)🔄 交叉编译到 macOS x64...$(NC)"
@@ -761,7 +761,7 @@ cross-macos-x64: ## 交叉编译到 macOS x64
 	@echo "$(YELLOW)执行交叉编译...$(NC)"
 	@zig build -Dtarget=x86_64-macos -Doptimize=ReleaseFast --prefix cross-build/macos-x64
 	@echo "$(GREEN)✅ macOS x64 编译完成$(NC)"
-	@echo "$(CYAN)输出位置:$(NC) cross-build/macos-x64/bin/php-interpreter"
+	@echo "$(CYAN)输出位置:$(NC) cross-build/macos-x64/bin/php-aot"
 
 cross-macos-arm64: ## 交叉编译到 macOS ARM64
 	@echo "$(PURPLE)🔄 交叉编译到 macOS ARM64...$(NC)"
@@ -772,7 +772,7 @@ cross-macos-arm64: ## 交叉编译到 macOS ARM64
 	@echo "$(YELLOW)执行交叉编译...$(NC)"
 	@zig build -Dtarget=aarch64-macos -Doptimize=ReleaseFast --prefix cross-build/macos-arm64
 	@echo "$(GREEN)✅ macOS ARM64 编译完成$(NC)"
-	@echo "$(CYAN)输出位置:$(NC) cross-build/macos-arm64/bin/php-interpreter"
+	@echo "$(CYAN)输出位置:$(NC) cross-build/macos-arm64/bin/php-aot"
 
 cross-windows-x64: ## 交叉编译到 Windows x64
 	@echo "$(PURPLE)🔄 交叉编译到 Windows x64...$(NC)"
@@ -783,7 +783,7 @@ cross-windows-x64: ## 交叉编译到 Windows x64
 	@echo "$(YELLOW)执行交叉编译...$(NC)"
 	@zig build -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseFast --prefix cross-build/windows-x64
 	@echo "$(GREEN)✅ Windows x64 编译完成$(NC)"
-	@echo "$(CYAN)输出位置:$(NC) cross-build/windows-x64/bin/php-interpreter.exe"
+	@echo "$(CYAN)输出位置:$(NC) cross-build/windows-x64/bin/php-aot.exe"
 
 cross-all: ## 交叉编译到所有支持的平台
 	@echo "$(PURPLE)🔄 交叉编译到所有平台...$(NC)"
@@ -812,7 +812,7 @@ cross-all: ## 交叉编译到所有支持的平台
 cross-release-all: cross-all ## 构建所有平台的发布版本
 	@echo "$(GREEN)✅ 所有平台的发布版本已构建完成$(NC)"
 	@echo "$(CYAN)构建产物位置:$(NC) cross-build/"
-	@find cross-build -name "php-interpreter*" -type f | while read f; do echo "  📄 $$f"; done
+	@find cross-build -name "php-aot*" -type f | while read f; do echo "  📄 $$f"; done
 
 cross-package-all: cross-release-all ## 打包所有平台的发布版本
 	@echo "$(PURPLE)📦 打包所有平台的发布版本...$(NC)"
@@ -825,9 +825,9 @@ cross-package-all: cross-release-all ## 打包所有平台的发布版本
 		rm -rf "dist/$$PACKAGE_NAME"; \
 		mkdir -p "dist/$$PACKAGE_NAME"; \
 		if [ "$$platform" = "windows-x64" ]; then \
-			cp "cross-build/$$platform/bin/php-interpreter.exe" "dist/$$PACKAGE_NAME/" 2>/dev/null || true; \
+			cp "cross-build/$$platform/bin/php-aot.exe" "dist/$$PACKAGE_NAME/" 2>/dev/null || true; \
 		else \
-			cp "cross-build/$$platform/bin/php-interpreter" "dist/$$PACKAGE_NAME/" 2>/dev/null || true; \
+			cp "cross-build/$$platform/bin/php-aot" "dist/$$PACKAGE_NAME/" 2>/dev/null || true; \
 		fi; \
 		cp README.md "dist/$$PACKAGE_NAME/" 2>/dev/null || true; \
 		cp LICENSE "dist/$$PACKAGE_NAME/" 2>/dev/null || true; \
@@ -861,4 +861,4 @@ version: ## 显示版本信息
 	@echo ""
 	@zig version
 	@echo ""
-	@./zig-out/bin/php-interpreter --version 2>/dev/null || echo "可执行文件未构建"
+	@./zig-out/bin/php-aot --version 2>/dev/null || echo "可执行文件未构建"

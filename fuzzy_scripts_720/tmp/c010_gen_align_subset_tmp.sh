@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 方案② 代次对齐取证（N1）：用「当前二进制 zig-out/bin/php-interpreter（5beb1591…，10-07 22:28:25）」
+# 方案② 代次对齐取证（N1）：用「当前二进制 zig-out/bin/php-aot（5beb1591…，10-07 22:28:25）」
 # 对生成码 main.zig 逐形取 md5，与影子门已注册的 new 侧 md5（b416d3fb… 代次，10-07 20:46）逐字节对照。
 #   选形依据（实测 grep，非推测）：暂存 ir_generator 改动面 = §8 #5 namespace + §8 #6 unset 名称匹配
 #     ⇒ 语料 namespace 命中 1 形（f124）、unset( 命中 13 形、goto/iterable/__NAMESPACE__ 命中 0 形；
@@ -8,7 +8,7 @@
 #         编译失败判据取「产物不可执行」不取 rc（记忆规则 21）；.php 源零删除。
 set -u
 cd "$(dirname "$0")/../.." || exit 1
-BIN=zig-out/bin/php-interpreter
+BIN=zig-out/bin/php-aot
 REF=fuzzy_scripts_720/tmp/c010_shadow_main_md5_tmp.tsv
 OUT=fuzzy_scripts_720/tmp/c010_gen_align_subset_tmp.tsv
 : > "$OUT"
@@ -27,7 +27,7 @@ do
   src="fuzzy_scripts_720/pass/${b}.php"
   [ -f "$src" ] || { printf '%s\tcurrent\tMISSING_SRC\n' "$b" >>"$OUT"; continue; }
   log="$T/${b}.log"
-  timeout 120 env ZIGPHP_AOT_KEEP_TEMP=1 "$BIN" --compile --no-debug-info \
+  timeout 120 env ZIGPHP_AOT_KEEP_TEMP=1 "$BIN" --no-debug-info \
     --output="$T/aot_compile_align_${b}" "$src" >"$log" 2>&1
   bin_path="$T/aot_compile_align_${b}"
   if [ -x "$bin_path" ]; then

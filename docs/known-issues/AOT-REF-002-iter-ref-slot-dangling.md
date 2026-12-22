@@ -39,7 +39,7 @@
 ```bash
 cd /Users/wangjianjun/products/parser
 timeout 10 /opt/homebrew/bin/php fuzzy_scripts_720/tmp/ref_iter_slot_stale_probe_tmp.php
-timeout 300 ./zig-out/bin/php-interpreter --compile --no-debug-info --output=/tmp/aot_compile_ref_iter_slot_stale_probe_tmp fuzzy_scripts_720/tmp/ref_iter_slot_stale_probe_tmp.php 2>/tmp/aotc_ref_iter.err
+timeout 300 ./zig-out/bin/php-aot --no-debug-info --output=/tmp/aot_compile_ref_iter_slot_stale_probe_tmp fuzzy_scripts_720/tmp/ref_iter_slot_stale_probe_tmp.php 2>/tmp/aotc_ref_iter.err
 timeout 10 /tmp/aot_compile_ref_iter_slot_stale_probe_tmp
 ```
 

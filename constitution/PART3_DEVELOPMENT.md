@@ -467,19 +467,19 @@ test "performance: hash table lookup" {
 valgrind --leak-check=full \
          --show-leak-kinds=all \
          --track-origins=yes \
-         ./php-interpreter test.php
+         ./php-aot test.php
 
 # AddressSanitizer
 zig build -Doptimize=Debug -fsanitize=address
-./zig-out/bin/php-interpreter test.php
+./zig-out/bin/php-aot test.php
 
 # ThreadSanitizer
 zig build -Doptimize=Debug -fsanitize=thread
-./zig-out/bin/php-interpreter test.php
+./zig-out/bin/php-aot test.php
 
 # MemorySanitizer
 zig build -Doptimize=Debug -fsanitize=memory
-./zig-out/bin/php-interpreter test.php
+./zig-out/bin/php-aot test.php
 ```
 
 #### 7.4.5 AOT 输出对比容差规范
@@ -688,7 +688,7 @@ PATCH: 向后兼容的问题修正
 
 **示例**:
 - `1.0.0` - 首个稳定版本
-- `1.1.0` - 新增JIT编译器
+- `1.1.0` - 新增AOT编译器增强
 - `1.1.1` - 修复GC bug
 - `2.0.0` - 重构IR系统（不兼容）
 
@@ -728,7 +728,7 @@ jobs:
         run: |
           valgrind --leak-check=full \
                    --error-exitcode=1 \
-                   ./zig-out/bin/php-interpreter test.php
+                   ./zig-out/bin/php-aot test.php
       
       - name: Coverage Report
         run: zig build coverage

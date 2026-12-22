@@ -2,7 +2,7 @@
 # AOT-CODEGEN-005 探针门：同族/隔离探针 AOT 输出 vs PHP 真值逐字节比对（数量由列表计算）
 cd /Users/wangjianjun/products/parser || exit 1
 PHP=/opt/homebrew/bin/php
-BIN=./zig-out/bin/php-interpreter
+BIN=./zig-out/bin/php-aot
 PROBES="
 ref002_iso_a_break_foreach_tmp
 ref002_iso_b_foreach_snapshot_tmp
@@ -27,7 +27,7 @@ diff=0
 for f in $PROBES; do
   src="fuzzy_scripts_720/tmp/$f.php"
   out="/tmp/aot_compile_$f"
-  timeout 300 "$BIN" --compile --no-debug-info --output="$out" "$src" 2>/tmp/aotc_$f.err
+  timeout 300 "$BIN" --no-debug-info --output="$out" "$src" 2>/tmp/aotc_$f.err
   rc_c=$?
   if [ $rc_c -ne 0 ]; then
     echo "COMPILE_FAIL|$f|rc=$rc_c"

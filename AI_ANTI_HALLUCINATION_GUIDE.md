@@ -169,7 +169,7 @@ timeout 120 zig build 2>&1 | head -50
 timeout 10 php test.php > /tmp/php_out.txt 2>&1
 
 # 步骤 2: AOT 编译
-timeout 30 ./zig-out/bin/php-interpreter --compile --output=/tmp/test_aot test.php 2>&1
+timeout 30 ./zig-out/bin/php-aot --output=/tmp/test_aot test.php 2>&1
 
 # 步骤 3: AOT 执行
 timeout 10 /tmp/test_aot > /tmp/aot_out.txt 2>&1

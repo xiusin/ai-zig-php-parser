@@ -85,7 +85,7 @@ for file in "${FILES[@]}"; do
 
   printf '[RUN] %s\n' "$rel"
 
-  if ! timeout "$COMPILE_TIMEOUT" "$INTERPRETER" --compile --output="$bin" "$file" >"$compile_log" 2>&1; then
+  if ! timeout "$COMPILE_TIMEOUT" "$INTERPRETER" --output="$bin" "$file" >"$compile_log" 2>&1; then
     printf '  -> COMPILE_FAIL\n'
     cat "$compile_log"
     ((stat_compile_fail++))

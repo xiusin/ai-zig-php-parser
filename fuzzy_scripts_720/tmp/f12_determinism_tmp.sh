@@ -2,7 +2,7 @@
 # f12 determinism sweep: compile each pass/*.php twice with KEEP_TEMP, compare main.zig md5
 cd /Users/wangjianjun/products/parser || exit 1
 PASS_DIR="fuzzy_scripts_720/pass"
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 total=0
 mismatch=0
 notemp=0
@@ -10,9 +10,9 @@ for f in "$PASS_DIR"/*.php; do
   name=$(basename "$f")
   base="${name%.php}"
   total=$((total+1))
-  ZIGPHP_AOT_KEEP_TEMP=1 timeout 120 "$BIN" --compile --no-debug-info "$f" 2>/tmp/f12_sw1.err >/dev/null
+  ZIGPHP_AOT_KEEP_TEMP=1 timeout 120 "$BIN" --no-debug-info "$f" 2>/tmp/f12_sw1.err >/dev/null
   d1=$(awk '/preserved/ {print $NF; exit}' /tmp/f12_sw1.err)
-  ZIGPHP_AOT_KEEP_TEMP=1 timeout 120 "$BIN" --compile --no-debug-info "$f" 2>/tmp/f12_sw2.err >/dev/null
+  ZIGPHP_AOT_KEEP_TEMP=1 timeout 120 "$BIN" --no-debug-info "$f" 2>/tmp/f12_sw2.err >/dev/null
   d2=$(awk '/preserved/ {print $NF; exit}' /tmp/f12_sw2.err)
   if [ -z "$d1" ] || [ -z "$d2" ] || [ ! -f "$d1/main.zig" ] || [ ! -f "$d2/main.zig" ]; then
     notemp=$((notemp+1))

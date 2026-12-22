@@ -482,7 +482,7 @@ pub const Parser = struct {
             // 仅「go 后紧跟 ( 」分流；Go 语句形（`go callee(...)` / `go func(){...}()`）保留 go_stmt；
             // Go 语法模式与解释器/字节码入口（case_insensitive_keywords=false）原路径不动。
             .k_go => {
-                if (self.lexer.case_insensitive_keywords and self.syntax_mode != .go and
+                if (self.lexer.case_insensitive_keywords and
                     self.peek.tag == .l_paren)
                 {
                     return self.parseExpressionStatement();
@@ -747,12 +747,7 @@ pub const Parser = struct {
     fn parseContainerWithModifiers(self: *Parser, tag: ast.Node.Tag, attributes: []const ast.Node.Index, modifiers: ast.Node.Modifier) anyerror!ast.Node.Index {
         const token = self.curr;
         self.nextToken();
-        // In Go mode, class names can be t_go_identifier
-        // R-2（甲批）：类名位旗标门控容忍支（带修饰符容器，与 parseContainer 同文法位）
-        const name_tok = if (self.syntax_mode == .go and self.curr.tag == .t_go_identifier)
-            try self.eat(.t_go_identifier)
-        else
-            try self.eatNameIdentifier();
+        const name_tok = try self.eatNameIdentifier();
         const name_id = try self.context.intern(self.lexer.buffer[name_tok.loc.start..name_tok.loc.end]);
         var extends: ?ast.Node.Index = null;
         if (self.curr.tag == .k_extends) {
@@ -866,17 +861,7 @@ pub const Parser = struct {
                 self.curr.tag == .k_true or self.curr.tag == .k_false or
                 self.curr.tag == .l_paren)
             {
-                // In Go mode, we need to check if this is a type or a property name
-                // If followed by another identifier or $variable, it's a type
-                if (self.syntax_mode == .go and self.curr.tag == .t_go_identifier) {
-                    // Check if next token is also an identifier (meaning current is type)
-                    if (self.peek.tag == .t_go_identifier or self.peek.tag == .t_variable) {
-                        type_node = try self.parseType();
-                    }
-                    // Otherwise, current token is the property name, not a type
-                } else {
-                    type_node = try self.parseType();
-                }
+                type_node = try self.parseType();
             }
 
             // In Go mode, property names can be t_go_identifier (without $ prefix)
@@ -885,10 +870,7 @@ pub const Parser = struct {
 
             // Parse first property
             var name_str: []const u8 = undefined;
-            if (self.syntax_mode == .go and self.curr.tag == .t_go_identifier) {
-                const name_tok = try self.eat(.t_go_identifier);
-                name_str = self.lexer.buffer[name_tok.loc.start..name_tok.loc.end];
-            } else {
+            {
                 const name_tok = try self.eat(.t_variable);
                 name_str = self.lexer.buffer[name_tok.loc.start..name_tok.loc.end];
                 // Strip leading '$' from PHP-style variable
@@ -919,10 +901,7 @@ pub const Parser = struct {
                 self.nextToken();
 
                 var prop_name_str: []const u8 = undefined;
-                if (self.syntax_mode == .go and self.curr.tag == .t_go_identifier) {
-                    const name_tok = try self.eat(.t_go_identifier);
-                    prop_name_str = self.lexer.buffer[name_tok.loc.start..name_tok.loc.end];
-                } else {
+                {
                     const name_tok = try self.eat(.t_variable);
                     prop_name_str = self.lexer.buffer[name_tok.loc.start..name_tok.loc.end];
                     if (prop_name_str.len > 0 and prop_name_str[0] == '$') {
@@ -1056,17 +1035,7 @@ pub const Parser = struct {
                 self.curr.tag == .k_true or self.curr.tag == .k_false or
                 self.curr.tag == .l_paren)
             {
-                // In Go mode, we need to check if this is a type or a property name
-                // If followed by another identifier or $variable, it's a type
-                if (self.syntax_mode == .go and self.curr.tag == .t_go_identifier) {
-                    // Check if next token is also an identifier (meaning current is type)
-                    if (self.peek.tag == .t_go_identifier or self.peek.tag == .t_variable) {
-                        type_node = try self.parseType();
-                    }
-                    // Otherwise, current token is the property name, not a type
-                } else {
-                    type_node = try self.parseType();
-                }
+                type_node = try self.parseType();
             }
 
             // In Go mode, property names can be t_go_identifier (without $ prefix)
@@ -1075,10 +1044,7 @@ pub const Parser = struct {
 
             // Parse first property
             var name_str: []const u8 = undefined;
-            if (self.syntax_mode == .go and self.curr.tag == .t_go_identifier) {
-                const name_tok = try self.eat(.t_go_identifier);
-                name_str = self.lexer.buffer[name_tok.loc.start..name_tok.loc.end];
-            } else {
+            {
                 const name_tok = try self.eat(.t_variable);
                 name_str = self.lexer.buffer[name_tok.loc.start..name_tok.loc.end];
                 // Strip leading '$' from PHP-style variable
@@ -1109,10 +1075,7 @@ pub const Parser = struct {
                 self.nextToken();
 
                 var prop_name_str: []const u8 = undefined;
-                if (self.syntax_mode == .go and self.curr.tag == .t_go_identifier) {
-                    const name_tok = try self.eat(.t_go_identifier);
-                    prop_name_str = self.lexer.buffer[name_tok.loc.start..name_tok.loc.end];
-                } else {
+                {
                     const name_tok = try self.eat(.t_variable);
                     prop_name_str = self.lexer.buffer[name_tok.loc.start..name_tok.loc.end];
                     if (prop_name_str.len > 0 and prop_name_str[0] == '$') {
@@ -1381,12 +1344,7 @@ pub const Parser = struct {
     fn parseContainer(self: *Parser, tag: ast.Node.Tag, attributes: []const ast.Node.Index) anyerror!ast.Node.Index {
         const token = self.curr;
         self.nextToken();
-        // In Go mode, class names can be t_go_identifier
-        // R-2（甲批）：类名位旗标门控容忍支（工单锚点 :1319-1321 的现坐标）
-        const name_tok = if (self.syntax_mode == .go and self.curr.tag == .t_go_identifier)
-            try self.eat(.t_go_identifier)
-        else
-            try self.eatNameIdentifier();
+        const name_tok = try self.eatNameIdentifier();
         const raw_name_id = try self.context.intern(self.lexer.buffer[name_tok.loc.start..name_tok.loc.end]);
         const name_id = try self.context.resolveName(raw_name_id);
 
@@ -1534,13 +1492,9 @@ pub const Parser = struct {
             is_variadic = true;
             self.nextToken();
         }
-        // In Go mode, parameter names can be t_go_identifier (without $ prefix)
         var name_tok: Token = undefined;
         var name_str: []const u8 = undefined;
-        if (self.syntax_mode == .go and self.curr.tag == .t_go_identifier) {
-            name_tok = try self.eat(.t_go_identifier);
-            name_str = self.lexer.buffer[name_tok.loc.start..name_tok.loc.end];
-        } else {
+        {
             name_tok = try self.eat(.t_variable);
             name_str = self.lexer.buffer[name_tok.loc.start..name_tok.loc.end];
             // Keep the '$' prefix for PHP-style variables so that parameter names
@@ -2981,20 +2935,7 @@ pub const Parser = struct {
                 const right_prec = if (tag == .star_star) next_p - 1 else next_p;
                 const right = try self.parseExpression(right_prec);
 
-                // In Go mode, + operator on strings should be concatenation (like PHP's .)
-                var effective_op = op.tag;
-                if (self.syntax_mode == .go and tag == .plus) {
-                    // Check if both operands are string literals
-                    const left_node = self.context.nodes.items[left];
-                    const right_node = self.context.nodes.items[right];
-                    const left_is_string = left_node.tag == .literal_string;
-                    const right_is_string = right_node.tag == .literal_string;
-
-                    if (left_is_string or right_is_string) {
-                        // Use dot (concat) operator for string concatenation
-                        effective_op = .dot;
-                    }
-                }
+                const effective_op = op.tag;
 
                 left = try self.createNode(.{ .tag = .binary_expr, .main_token = op, .data = .{ .binary_expr = .{ .lhs = left, .op = effective_op, .rhs = right } } });
             }
@@ -3313,16 +3254,7 @@ pub const Parser = struct {
                 const t = try self.eat(.t_string);
                 const raw_name = self.lexer.buffer[t.loc.start..t.loc.end];
 
-                // In Go mode, treat identifiers as variables by adding $ prefix
-                if (self.syntax_mode == .go) {
-                    // Add $ prefix for VM compatibility
-                    const var_name = try std.fmt.allocPrint(self.allocator, "${s}", .{raw_name});
-                    defer self.allocator.free(var_name);
-                    const name_id = try self.context.intern(var_name);
-                    return self.createNode(.{ .tag = .variable, .main_token = t, .data = .{ .variable = .{ .name = name_id } } });
-                }
-
-                // PHP mode: resolve as constant/class name
+                // Resolve as constant/class name
                 const name_id = try self.context.intern(raw_name);
                 const resolved_id = try self.context.resolveName(name_id);
                 return self.createNode(.{ .tag = .variable, .main_token = t, .data = .{ .variable = .{ .name = resolved_id } } });
@@ -3980,14 +3912,7 @@ pub const Parser = struct {
             return self.createNode(.{ .tag = .anonymous_class, .main_token = token, .data = .{ .anonymous_class = .{ .attributes = &.{}, .extends = extends, .implements = implements_slice, .members = members_slice, .args = args_slice } } });
         }
 
-        // In Go mode, class names are t_go_identifier (without $ prefix)
-        // We parse it directly to avoid adding $ prefix that parsePrimary would add
-        const class_name = if (self.syntax_mode == .go and self.curr.tag == .t_go_identifier) try blk: {
-            const name_tok = try self.eat(.t_go_identifier);
-            const name_str = self.lexer.buffer[name_tok.loc.start..name_tok.loc.end];
-            const name_id = try self.context.intern(name_str);
-            break :blk self.createNode(.{ .tag = .variable, .main_token = name_tok, .data = .{ .variable = .{ .name = name_id } } });
-        } else try self.parsePrimary();
+        const class_name = try self.parsePrimary();
 
         var args = std.ArrayListUnmanaged(ast.Node.Index).empty;
 

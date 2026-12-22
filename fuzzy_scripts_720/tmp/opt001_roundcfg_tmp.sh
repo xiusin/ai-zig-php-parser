@@ -22,7 +22,7 @@
 # 定点复算通道：ONLY=<egrep> 落 $TSV.rec（单一固定路径、每次整体重写 ⇒ 需要留证立刻 cp 归档，主表不动）
 cd /Users/wangjianjun/products/parser || exit 1
 
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 SRC_DIR="fuzzy_scripts_720/pass"
 TMP_DIR="fuzzy_scripts_720/tmp"
 TSV="$TMP_DIR/opt001_roundcfg_tmp.tsv"
@@ -67,7 +67,7 @@ for n in $names; do
   a_total=$((a_total+1))
   bad_base=0; bad_r2=0; bad_r2nc=0; bad_r3=0; bad_r3nc=0
   for arm in base r2 r2nc r3 r3nc; do
-    ZIGPHP_AOT_KEEP_TEMP=0 timeout 300 "$BIN" --compile --no-debug-info --no-link $(fl_for "$arm") \
+    ZIGPHP_AOT_KEEP_TEMP=0 timeout 300 "$BIN" --no-debug-info --no-link $(fl_for "$arm") \
       --output="$WORK1/aot_compile_${n}_${arm}" \
       --emit-ir="$WORK1/ir_${n}_${arm}.txt" --dump-zig-path="$WORK1/zig_${n}_${arm}.txt" \
       "$src" >"$WORK1/${n}_${arm}.cerr" 2>&1

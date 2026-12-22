@@ -15,7 +15,7 @@
 #   4) 产物名 aot_compile_*，且不落在源目录
 set -u
 cd "$(dirname "$0")/../.." || exit 1
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP="/opt/homebrew/bin/php"
 OUT="fuzzy_scripts_720/tmp/runtime002_isolation_tmp.tsv"
 T=$(mktemp -d /tmp/rt002.XXXXXX)
@@ -108,7 +108,7 @@ for s in priv_read priv_write prot_read type_inherit type_self dyn_ro class_cons
   body_for "$s" >> "$SRC"
   echo 'echo "DONE\n";' >> "$SRC"
 
-  if ! timeout 120 "$BIN" --compile --output="$T/aot_compile_rt2_${s}_tmp" "$SRC" >"$T/$s.compile.log" 2>&1; then
+  if ! timeout 120 "$BIN" --output="$T/aot_compile_rt2_${s}_tmp" "$SRC" >"$T/$s.compile.log" 2>&1; then
     echo "$s|php_rc=NA|aot_rc=NA|COMPILE_FAIL|msg_class_diff=NA|-||- $(tail -3 "$T/$s.compile.log" | tr '\n' '|')" >> "$OUT"
     CF_N=$((CF_N + 1))
     continue

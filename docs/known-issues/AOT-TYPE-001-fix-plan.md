@@ -178,7 +178,7 @@ fn generatePhiValueAssignment(
 ```bash
 cd /Users/wangjianjun/products/parser
 timeout 10 /opt/homebrew/bin/php fuzzy_scripts_720/tmp/t001_phi_type_mix_tmp.php
-timeout 300 ./zig-out/bin/php-interpreter --compile --no-debug-info \
+timeout 300 ./zig-out/bin/php-aot --no-debug-info \
   --output=/tmp/aot_compile_t001_phi_type_mix_tmp fuzzy_scripts_720/tmp/t001_phi_type_mix_tmp.php
 timeout 10 /tmp/aot_compile_t001_phi_type_mix_tmp
 rm -f /tmp/aot_compile_t001_phi_type_mix_tmp
@@ -273,7 +273,7 @@ rm -f /tmp/aot_compile_t001_phi_type_mix_tmp
 
 | 档 | 编译 | 运行 | 等值判定（`MEM=` 行按设计不参与） |
 |---|---|---|---|
-| 默认档（`--compile --no-debug-info`，`function_inlining=false`） | `rc=0` | `rc=0` | **10 行输出中 9 行逐字节等值**（`S0/S1/S2/S3/S4-inner/S4/S5/PRESSURE-ALIVE/DONE`）⇒ 无变空、无垃圾、无段错误 ⇒ 「`:21069` 支不 retain」在探针覆盖的几何下**无可观测后果** ⇒ 判定**维持不改发射侧**，本 P2 线索结案 |
+| 默认档（`--no-debug-info`，`function_inlining=false`） | `rc=0` | `rc=0` | **10 行输出中 9 行逐字节等值**（`S0/S1/S2/S3/S4-inner/S4/S5/PRESSURE-ALIVE/DONE`）⇒ 无变空、无垃圾、无段错误 ⇒ 「`:21069` 支不 retain」在探针覆盖的几何下**无可观测后果** ⇒ 判定**维持不改发射侧**，本 P2 线索结案 |
 | `--optimize=release-fast` | **`rc=1`** | — | `main.zig:3627:46: error: expected type '*runtime_lib.Value', found 'runtime_lib.Value'`（另 1 处同形）⇒ **非本工单类型缺陷**，归因链见新立单 [AOT-CODEGEN-007](AOT-CODEGEN-007-function-inlining-param-args-lost.md)（函数内联把 callee 的 `.param` 原样搬进 caller 帧） |
 
 **REF-002 R-6 同批读数（引用 cell 回收上界）**：同一探针的 `MEM_AFTER=/DELTA=` 行（200000 轮压测前后 `memory_get_usage()` 差）——

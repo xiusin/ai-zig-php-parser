@@ -17,7 +17,7 @@
 set -u
 cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP_BIN="/opt/homebrew/bin/php"
 SRC="fuzzy_scripts_720/pass/f152_closure_arrow_higher_order.php"
 NAME="f152_closure_arrow_higher_order"
@@ -34,7 +34,7 @@ START_TS=$(date +%s)
 {
   echo "# c007 f152 inline-threshold bisect $(date '+%Y-%m-%d %H:%M:%S')"
   echo "bin_md5=$(md5 -q "$BIN")"
-  echo "arm=--compile --no-debug-info --aot-enable-pass=inline --aot-inline-threshold=<T>"
+  echo "arm=--no-debug-info --aot-enable-pass=inline --aot-inline-threshold=<T>"
   echo "thresholds=$THRESHOLDS"
   echo "header_cols=shape|T|gen_vs_base|verdict|lines|md5|Oflag|detail"
 } > "${TSV%.tsv}_hdr.txt"
@@ -60,10 +60,10 @@ run_t() {   # $1 = threshold（0 = 默认档不加旗标，作 base 行与尺寸
   local tdir oflag g_stat md5v linesv
 
   if [ "$t" = "0" ]; then
-    ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --compile --no-debug-info \
+    ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --no-debug-info \
       --output="$out_bin" "$SRC" >"$c_err" 2>&1
   else
-    ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --compile --no-debug-info \
+    ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --no-debug-info \
       --aot-enable-pass=inline --aot-inline-threshold="$t" \
       --output="$out_bin" "$SRC" >"$c_err" 2>&1
   fi

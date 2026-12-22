@@ -26,7 +26,7 @@
 #   全部命令带 `timeout`；工作区收尾按显式路径删除。
 cd /Users/wangjianjun/products/parser || exit 1
 
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP_BIN="/opt/homebrew/bin/php"
 SRC_DIR="fuzzy_scripts_720/pass"
 TMP_DIR="fuzzy_scripts_720/tmp"
@@ -58,7 +58,7 @@ rm -rf "$WORK"; mkdir -p "$WORK"
   echo "native_linker=$(md5 -q src/aot/native_linker.zig)/$(wc -l < src/aot/native_linker.zig | tr -d ' ')"
   echo "ir_generator=$(md5 -q src/aot/ir_generator.zig)"
   echo "level=真默认档（无 --optimize、无 licm/迭代旗标 = release_small 预设 1 轮）  唯一变量=cfg_cleanup 开关"
-  echo "arm_on=--compile --no-debug-info [--no-link]   arm_nc=同前 + --aot-disable-pass=cfg-cleanup"
+  echo "arm_on=--no-debug-info [--no-link]   arm_nc=同前 + --aot-disable-pass=cfg-cleanup"
   echo "baseline=$BASELINE  dphi(#107 默认档)=${DPHI##*/}  red(#94)=${RFACE##*/}"
   echo "L1_HEADER|shape|L1|verdict|on=lines/md5|nc=lines/md5|dlines|frozen=lines/md5|base_ok|refuse_tramp|red"
   echo "L2_HEADER|shape|L2|verdict|nc_gen=lines/md5|l1eq_l2|rt=exit|php_rc|detail"
@@ -91,7 +91,7 @@ gen_of()    { # $1=.zig 路径 ⇒ "lines/md5"，缺产物 NOART
 compile_zig() { # $1=out前缀 $2..=旗标 ⇒ 打印 "lines/md5"；产物即删
   local out="$1"; shift
   local z="$out.zig" g
-  timeout 300 "$BIN" --compile --no-debug-info "$@" --output="$out" "$src" >"$out.cerr" 2>&1
+  timeout 300 "$BIN" --no-debug-info "$@" --output="$out" "$src" >"$out.cerr" 2>&1
   local rc=$?
   g=$(gen_of "$z")
   rm -f "$z" "$out" "$out.cerr"
@@ -140,7 +140,7 @@ for n in $names; do
   php_norm=$(printf '%s\n' "$php_raw" | normalize_output)
   rout="$WORK/aot_compile_${n}_run"
   rerr="$WORK/${n}_run.cerr"
-  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --compile --no-debug-info --aot-disable-pass=cfg-cleanup --output="$rout" "$src" >"$rerr" 2>&1
+  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --no-debug-info --aot-disable-pass=cfg-cleanup --output="$rout" "$src" >"$rerr" 2>&1
   c_rc=$?
   # ⚠ 全编译（带链接）**不**会在 `--output` 旁边留 `<output>.zig`（那是 `--no-link` 专属）⇒ 生成码只能取 KEEP_TEMP 的 main.zig
   #   （承 #106 口径：目录名取自 `.cerr` 的 `preserved` 行）。

@@ -24,7 +24,7 @@ zig build
 
 ```bash
 # 测试解释器
-./zig-out/bin/php-interpreter --version
+./zig-out/bin/php-aot --version
 
 # 测试 AOT 编译
 cat > /tmp/hello.php << 'EOF'
@@ -33,7 +33,7 @@ echo "Hello, World!\n";
 ?>
 EOF
 
-./zig-out/bin/php-interpreter --compile --output=/tmp/hello_aot /tmp/hello.php
+./zig-out/bin/php-aot --output=/tmp/hello_aot /tmp/hello.php
 /tmp/hello_aot
 ```
 
@@ -62,7 +62,7 @@ php /tmp/testN.php > /tmp/php_output.txt
 # AOT 编译并运行
 cd /Users/tuoke/Desktop/ai-zig-php-parser/zig-php-parser
 rm -rf .zigphp_aot_build
-./zig-out/bin/php-interpreter --compile --output=/tmp/testN_aot /tmp/testN.php > /dev/null 2>&1
+./zig-out/bin/php-aot --output=/tmp/testN_aot /tmp/testN.php > /dev/null 2>&1
 /tmp/testN_aot > /tmp/aot_output.txt
 
 # 对比输出
@@ -75,7 +75,7 @@ diff /tmp/php_output.txt /tmp/aot_output.txt
 php /tmp/testN.php && echo "---" && \
 cd /Users/tuoke/Desktop/ai-zig-php-parser/zig-php-parser && \
 rm -rf .zigphp_aot_build && \
-./zig-out/bin/php-interpreter --compile --output=/tmp/testN_aot /tmp/testN.php > /dev/null 2>&1 && \
+./zig-out/bin/php-aot --output=/tmp/testN_aot /tmp/testN.php > /dev/null 2>&1 && \
 /tmp/testN_aot
 ```
 
@@ -258,7 +258,7 @@ echo $arr[500];
 ### 1. 查看 IR（中间表示）
 
 ```bash
-./zig-out/bin/php-interpreter --compile --dump-ir /tmp/test.php 2>&1 | grep -A 20 "=== IR Dump ==="
+./zig-out/bin/php-aot --dump-ir /tmp/test.php 2>&1 | grep -A 20 "=== IR Dump ==="
 ```
 
 ### 2. 查看生成的 Zig 代码
@@ -270,7 +270,7 @@ cat .zigphp_aot_build/main.zig
 ### 3. 查看编译错误
 
 ```bash
-./zig-out/bin/php-interpreter --compile --output=/tmp/test_aot /tmp/test.php 2>&1 | grep "error:"
+./zig-out/bin/php-aot --output=/tmp/test_aot /tmp/test.php 2>&1 | grep "error:"
 ```
 
 ### 4. 控制测试时长
@@ -279,10 +279,10 @@ cat .zigphp_aot_build/main.zig
 
 ```bash
 # macOS
-gtimeout 10 ./zig-out/bin/php-interpreter --compile --output=/tmp/test_aot /tmp/test.php
+gtimeout 10 ./zig-out/bin/php-aot --output=/tmp/test_aot /tmp/test.php
 
 # Linux
-timeout 10 ./zig-out/bin/php-interpreter --compile --output=/tmp/test_aot /tmp/test.php
+timeout 10 ./zig-out/bin/php-aot --output=/tmp/test_aot /tmp/test.php
 ```
 
 ## 最近修复的问题（参考）

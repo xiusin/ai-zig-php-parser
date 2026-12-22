@@ -1,7 +1,7 @@
 # fuzzy_scripts_720/pass/ 回归测试报告
 
 测试时间: 2026-11-21 10:24:46
-AOT 编译器: /Users/wangjianjun/products/parser/zig-out/bin/php-interpreter
+AOT 编译器: /Users/wangjianjun/products/parser/zig-out/bin/php-aot
 
 ## 统计
 

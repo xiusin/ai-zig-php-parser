@@ -97,25 +97,8 @@ pub const Lexer = struct {
             '}' => .{ .tag = .r_brace, .loc = .{ .start = start, .end = self.pos } },
             ';' => .{ .tag = .semicolon, .loc = .{ .start = start, .end = self.pos } },
             ',' => .{ .tag = .comma, .loc = .{ .start = start, .end = self.pos } },
-            '.' => if (self.match('.')) (if (self.match('.')) .{ .tag = .ellipsis, .loc = .{ .start = start, .end = self.pos } } else .{ .tag = .invalid, .loc = .{ .start = start, .end = self.pos } }) else if (self.match('=')) .{ .tag = .dot_equal, .loc = .{ .start = start, .end = self.pos } } else blk: {
-                // In Go mode, . followed by identifier is property access (like -> in PHP)
-                if (self.syntax_mode == .go and self.pos < self.buffer.len) {
-                    const next_char = self.buffer[self.pos];
-                    if ((next_char >= 'a' and next_char <= 'z') or
-                        (next_char >= 'A' and next_char <= 'Z') or next_char == '_')
-                    {
-                        break :blk .{ .tag = .arrow, .loc = .{ .start = start, .end = self.pos } };
-                    }
-                }
-                break :blk .{ .tag = .dot, .loc = .{ .start = start, .end = self.pos } };
-            },
-            '$' => blk: {
-                // In Go mode, $ is not allowed for variables
-                if (self.syntax_mode == .go) {
-                    break :blk .{ .tag = .invalid, .loc = .{ .start = start, .end = self.pos } };
-                }
-                break :blk self.lexVariable(start);
-            },
+            '.' => if (self.match('.')) (if (self.match('.')) .{ .tag = .ellipsis, .loc = .{ .start = start, .end = self.pos } } else .{ .tag = .invalid, .loc = .{ .start = start, .end = self.pos } }) else if (self.match('=')) .{ .tag = .dot_equal, .loc = .{ .start = start, .end = self.pos } } else .{ .tag = .dot, .loc = .{ .start = start, .end = self.pos } },
+            '$' => self.lexVariable(start),
             '+' => if (self.match('+')) .{ .tag = .plus_plus, .loc = .{ .start = start, .end = self.pos } } else if (self.match('=')) .{ .tag = .plus_equal, .loc = .{ .start = start, .end = self.pos } } else .{ .tag = .plus, .loc = .{ .start = start, .end = self.pos } },
             '-' => if (self.match('>')) .{ .tag = .arrow, .loc = .{ .start = start, .end = self.pos } } else if (self.match('-')) .{ .tag = .minus_minus, .loc = .{ .start = start, .end = self.pos } } else if (self.match('=')) .{ .tag = .minus_equal, .loc = .{ .start = start, .end = self.pos } } else .{ .tag = .minus, .loc = .{ .start = start, .end = self.pos } },
             '*' => if (self.match('*')) (if (self.match('=')) .{ .tag = .star_star_equal, .loc = .{ .start = start, .end = self.pos } } else .{ .tag = .star_star, .loc = .{ .start = start, .end = self.pos } }) else if (self.match('=')) .{ .tag = .asterisk_equal, .loc = .{ .start = start, .end = self.pos } } else .{ .tag = .asterisk, .loc = .{ .start = start, .end = self.pos } },
@@ -461,9 +444,8 @@ pub const Lexer = struct {
             }
         }
 
-        // 非关键词：Go模式返回t_go_identifier，PHP模式返回t_string
-        const tag: Token.Tag = if (self.syntax_mode == .go) .t_go_identifier else .t_string;
-        return .{ .tag = tag, .loc = .{ .start = start, .end = self.pos } };
+        // 非关键词：返回 t_string
+        return .{ .tag = .t_string, .loc = .{ .start = start, .end = self.pos } };
     }
 
     fn lexNumber(self: *Lexer, start: usize) Token {

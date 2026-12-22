@@ -60,7 +60,7 @@
 
 ## 3. 取证（只读；IR 层 + 发射层）
 
-### 3.1 IR 块序 A/B（`--compile --dump-ir`）
+### 3.1 IR 块序 A/B（`--dump-ir`）
 
 **绿（形状2，无 elseif）**：
 ```
@@ -256,7 +256,7 @@ R4 留了两个未闭合口径（形 7 的错臂取用、形 8 的 `chain_unwind
 | `[S06Q]` `[S06P]` | :9185 / :10138、`chain_cb = e_term2.cond_br` | 链是否终止 / 是否续下一层 |
 
 中性证明：① 三代次插桩（stage-1 = H/E/G ⇒ stage-1b = +K/L/M/N/P/Q/R ⇒ stage-1c = +T/T2）下 15 个永久探针的 `main.zig` md5+行数 **两轮 diff 皆空**；② 全量扫描 **`drift=OK 68/68`**（对冻结基线逐字节）、`compile_fail=0`、`rows=96`；③ 收尾还原复验 md5/行数/零残留/暂存 `+128/−23`/blob 全等（见 3.6.6）。
-**口径自查**：首轮误用 `--optimize=release-fast` 做漂移核对 ⇒ 出现假 DIFF；冻结基线采集口径是 `--compile --no-debug-info`（默认档，见 `fuzzy_scripts_720/tmp/c005_full_drift_tmp.sh`），停轮纠正后重跑 ⇒ 结论以重跑为准。
+**口径自查**：首轮误用 `--optimize=release-fast` 做漂移核对 ⇒ 出现假 DIFF；冻结基线采集口径是 `--no-debug-info`（默认档，见 `fuzzy_scripts_720/tmp/c005_full_drift_tmp.sh`），停轮纠正后重跑 ⇒ 结论以重跑为准。
 
 #### 3.6.2 PB（有序分支兄弟臂，形 4/7）：判据已闭合，但**结构判据命中面不为 0**
 
@@ -430,7 +430,7 @@ C1 侧的红绿差只剩一处，且本轮**未把它设计成判据**：红形 
 | `[S08T3S1]` | `:10140` | `cs18_end` 求解后（有界孪生）：报 `hdr`（nmi 标签是否循环头前缀）、`nmilbl`、循环上下文 | 同设计 |
 | `[S08T3S2]` | `:10152` | 有界孪生递归前：报 `span/unproc/else_in_rng/post_unproc` | 同设计 |
 
-**脚本集口径修正（可复现优先）**：设计 §3.8.5 写「114 = 68 语料 + 46 永久探针」，但 **46 这个数无法从现存树复现**（R6 轮的临时清单脚本按宪法 §三-7 已删除）。本轮把口径改为**自生成、可复现**：语料 `fuzzy_scripts_720/pass/*.php`（68，实测）+「被任一现存门/取证脚本引用且文件存在的 `*_tmp.php`」= `grep -hoE "[a-zA-Z0-9_]+_tmp" fuzzy_scripts_720/tmp/*.sh scripts/*.sh | sort -u` 过滤存在性 ⇒ **45**，合计 **113**。档位沿用各自配方：语料默认 `--compile --no-debug-info`（同时逐行核冻结基线 ⇒ 兼做中性证明），探针 release-fast（与 9 形门/D 门一致）。**红绿比较跨档**是本口径固有局限，判据若仅依赖布尔/索引类字段则不受影响，已在 §3.9 结论处标注。
+**脚本集口径修正（可复现优先）**：设计 §3.8.5 写「114 = 68 语料 + 46 永久探针」，但 **46 这个数无法从现存树复现**（R6 轮的临时清单脚本按宪法 §三-7 已删除）。本轮把口径改为**自生成、可复现**：语料 `fuzzy_scripts_720/pass/*.php`（68，实测）+「被任一现存门/取证脚本引用且文件存在的 `*_tmp.php`」= `grep -hoE "[a-zA-Z0-9_]+_tmp" fuzzy_scripts_720/tmp/*.sh scripts/*.sh | sort -u` 过滤存在性 ⇒ **45**，合计 **113**。档位沿用各自配方：语料默认 `--no-debug-info`（同时逐行核冻结基线 ⇒ 兼做中性证明），探针 release-fast（与 9 形门/D 门一致）。**红绿比较跨档**是本口径固有局限，判据若仅依赖布尔/索引类字段则不受影响，已在 §3.9 结论处标注。
 
 **聚合缺陷（已修，读数原文未受损）**：扫描脚本的 per-script `sites=` 列用 `grep -oE '\[S08T[0-9A-F]+\]'` 抽标签，字符类缺 `S` ⇒ `S08T3S1`/`S08T3S2` 抽取恒为空（形 4 冒烟即命中此坑：`readings=2 sites=` 空）。`.probes` 原文与末尾 `SITE|` 统计走 `grep -cF "[tag]"` 字面量，**不受影响**；聚合改用 `c006_r7_aggregate_tmp.sh`（标签抽取为字面量）。
 
@@ -520,7 +520,7 @@ C1 侧的红绿差只剩一处，且本轮**未把它设计成判据**：红形 
 
 ### 3.10 R8 前置：生成码结构取证（只读、无插桩；2026-10-04 实测）—— 剩余三形重定性为「臂守卫坍缩」
 
-R7 否证后改用**发射结果侧**取证（不进发射器），口径：`ZIGPHP_AOT_KEEP_TEMP=1 timeout 300 zig-out/bin/php-interpreter --compile --optimize=release-fast --no-debug-info`，取 `main.zig` 读函数体控制流（形 9 构建目录 `.zigphp_aot_build_59742`，`__main__` = :36–:439，全文 1510 行；形 4 = `.zigphp_aot_build_59802`）。**注**：读生成码只证「发射结果形态」，不证「哪个站点发出」（流程规约 (c)），故本节仅用于重定性症状与框定 R8 探针该问什么。
+R7 否证后改用**发射结果侧**取证（不进发射器），口径：`ZIGPHP_AOT_KEEP_TEMP=1 timeout 300 zig-out/bin/php-aot --optimize=release-fast --no-debug-info`，取 `main.zig` 读函数体控制流（形 9 构建目录 `.zigphp_aot_build_59742`，`__main__` = :36–:439，全文 1510 行；形 4 = `.zigphp_aot_build_59802`）。**注**：读生成码只证「发射结果形态」，不证「哪个站点发出」（流程规约 (c)），故本节仅用于重定性症状与框定 R8 探针该问什么。
 
 **形 9（`c006_tl_ifarm_loop_tmp`，`$mode="1"`）实测结构**：
 
@@ -578,7 +578,7 @@ main.zig:386  …php:16 echo "T4 hit=…sum=…"
 | `S09I` | `:10107` else 臂行内嵌套 `.cond_br` 的**兜底线性摊平**调用前 | `nti` 与两臂标签、`nmi` 及其标签、`cs18_end`、`end`、两臂 processed 位、`nloop`（`nmi` 是否窄四前缀循环头） |
 | `S09D` | `:1009` A 批 helper `dispatchArmTailBrIntoLoop` 窄循环头命中 | `ti`/标签/`end`/缩进 |
 
-**红三形 + 绿控读数（单形串行，`--compile --no-debug-info`）**：
+**红三形 + 绿控读数（单形串行，`--no-debug-info`）**：
 
 | 形状 | 触发 tag | 读数（逐字） |
 |---|---|---|
@@ -602,7 +602,7 @@ main.zig:386  …php:16 echo "T4 hit=…sum=…"
 | R8-b（形 9） | `S09H` 且 `then_end == end` **且** `else_bi < blk_i` **且** `ebs = null` **且**（else 块自身为 `.cond_br` 且两目标索引均 `> blk_i`） | 帧上界收为该 else 块 `cond_br` 两目标索引的最小值（兄弟臂子树起点），使臂块留到守卫分支发射 | **语料面 = 4 事件（前四项，非零）**：f056 `blk_i=3 else_bi=2 ebs=null then_end=6 end=6`、f095 `blk_i=13 else_bi=12 … then_end=21 end=21`、f102 `blk_i=3 else_bi=2 … then_end=8 end=8`、f124 `blk_i=4 else_bi=2 … then_end=11 end=11`（f124 与形 9 `blk_i=4 else_bi=2 then_end=9 end=9` **前四项逐字段同构**）。`S09H` 全量：语料 9 行 / 6 脚本，其中 `then_end==end` 6 行；末项条件（else 块 terminator 形态与其 `cond_br` 两目标索引）本轮探针未打印 ⇒ **不可凭前四项改，须 R8.1 窄面复测** |
 | R8-c（未成立） | 「内联发射器遇 `.cond_br` 目标块交回主行走」 | —— | §3.10 第 2/3 条原设想，被本轮 `S09B` 零触发否证（语料 0 行、探针 0 行），**出局**；`S09D`（A 批 helper）语料 0 行、探针 4 行且全落在绿形（`c006_tl_shape1`/`_else_while`/`_else_loop_tail`/`perf001`），红三形 0 行 ⇒ 否证项 ② 仍成立 |
 
-**全量影子轮回填（实测，2026-10-05）**：`S09_SHADOW_DONE total=105 corpus=68 hit_scripts=102 compile_fail=0 drift_ok=68 drift_diff=0 drift_notemp=0 drift_norow=0` ⇒ **插桩代次对 68 语料逐字节中性**（默认 `--compile --no-debug-info` 档），七枚探针的读数可用于路由判定。逐 tag 总量：`S09B` 0/0；`S09D` 语料 0、探针 4；`S09E` 语料 1541 行/62 脚本、探针 206/35；`S09F` 语料 118/28、探针 44/27；`S09H` 语料 9/6、探针 1/1（形 9）；`S09I` 语料 23/19、探针 2/2（形 4/7）；`S09L` 语料 926/62、探针 75/35，其中症状面（`lbl=if_then_/if_else_`）语料 14 行、探针 11 行。
+**全量影子轮回填（实测，2026-10-05）**：`S09_SHADOW_DONE total=105 corpus=68 hit_scripts=102 compile_fail=0 drift_ok=68 drift_diff=0 drift_notemp=0 drift_norow=0` ⇒ **插桩代次对 68 语料逐字节中性**（默认 `--no-debug-info` 档），七枚探针的读数可用于路由判定。逐 tag 总量：`S09B` 0/0；`S09D` 语料 0、探针 4；`S09E` 语料 1541 行/62 脚本、探针 206/35；`S09F` 语料 118/28、探针 44/27；`S09H` 语料 9/6、探针 1/1（形 9）；`S09I` 语料 23/19、探针 2/2（形 4/7）；`S09L` 语料 926/62、探针 75/35，其中症状面（`lbl=if_then_/if_else_`）语料 14 行、探针 11 行。
 
 **症状面读数给出的新判别线索（本轮已收集字段，可直接复核）**：把 `S09L` 的 `start` 与 `S09I`/`S09H` 的帧起点对照，可区分「臂块被本帧线性吞掉」与「臂块由自己的守卫帧发射」：
 
@@ -694,7 +694,7 @@ c006_d_probe_run_tmp    C006_D_GATE_DONE total=2 same=2 differs=0
 
 ```text
 干净重建        timeout 560 zig build                                     rc=0
-全量漂移门      DRIFT_DONE total=68 ok=68 diff=0 notemp=0 norow=0          （默认 --compile --no-debug-info 档，逐字节等值冻结基线）
+全量漂移门      DRIFT_DONE total=68 ok=68 diff=0 notemp=0 norow=0          （默认 --no-debug-info 档，逐字节等值冻结基线）
 单元/性能       zig build test --summary all → 21/21 steps、326/326 tests  rc=0
                 ⚠ 日志含 `failed command: .zig-cache/o/55e2…/test --listen=-` 一行，但 Build Summary 全绿且步数/用例数与 D 批记录
                   （21/21 & 326/326）逐字相同 ⇒ 属被容忍子步的既有噪音，非本轮引入；已登记待查（不影响本门判定）。
@@ -768,7 +768,7 @@ ref001_probe_run_tmp      PROBE_DONE        same=1 differs=3（逐字等于 2026
 
 **结构侧复证（非"输出恰好相等"）**：`ZIGPHP_AOT_KEEP_TEMP=1` 取形 4 的 `main.zig`，实测 `} else {` 分支内**先出现 `if (reg_7.toBool()) {` 守卫、守卫体内 `__for_0: while (true) { … break :__for_0; … }` 完整派发** ⇒ 臂受条件互斥保护且循环真实发射。
 
-**编译开销实测（性能红线 §六「使编译器损失性能须先问」；同机单轮 `--compile --no-debug-info`，real 秒）**：
+**编译开销实测（性能红线 §六「使编译器损失性能须先问」；同机单轮 `--no-debug-info`，real 秒）**：
 
 | 脚本（B 站点 IPD 调用数） | 落地后 | 干净 D 批基线 | 差值 |
 |---|---|---|---|
@@ -905,7 +905,7 @@ PROBE_DONE        same=1 differs=3                   （ref001 门，等于 2026
 **第二阶段（全量 / 官方 / 巡检 / 抽查 / 单元，串行复跑，均等于 R9-B 落地记录）**：
 
 ```text
-DRIFT_DONE   total=68 ok=68 diff=0 notemp=0 norow=0      （硬零门达成，默认 --compile --no-debug-info 档）
+DRIFT_DONE   total=68 ok=68 diff=0 notemp=0 norow=0      （硬零门达成，默认 --no-debug-info 档）
 官方 harness TOTAL 68 / PASS 67 / FAIL_COMPILE 0 / FAIL_RUNTIME 0 / FAIL_DIFF 0 / SKIP 1（SKIP 仍为 f004）
 SWEEP_DONE   total=68 mismatch=0 notemp=0                 （编译期确定性巡检）
 SPOT_DONE    ok=5 bad=0                                   （冻结基线抽查）
@@ -1072,7 +1072,7 @@ G12 zig build test     Build Summary: 21/21 steps succeeded; 326/326 tests passe
 
 #### 3.17.1 全量语料面读数（2026-10-05 实测，路线 ③ 定面完成）
 
-**中性证据第二腿（实测）**：68 语料逐脚本实时编译（默认 `--compile --no-debug-info` 档 + `KEEP_TEMP`）与冻结基线比 md5+行数 ⇒
+**中性证据第二腿（实测）**：68 语料逐脚本实时编译（默认 `--no-debug-info` 档 + `KEEP_TEMP`）与冻结基线比 md5+行数 ⇒
 
 ```text
 S13_SHADOW_DONE total=68 hit_scripts=24 compile_fail=0 drift_ok=68 drift_diff=0 drift_notemp=0 norow=0
@@ -1176,7 +1176,7 @@ G12 zig build test     RC=0；Build Summary: 21/21 steps succeeded; 326/326 test
 
    **口径更正（写死）**：`pos=1` 由**帧前**析取支 `m < blk_i`（`3 < 4`）成立，**不是** `m == ei_fb`（`ei_fb=2`）⇒ §7 R12 行「`T1-NULL nk=E` 行 `IPD(ei)=3` 使 `pos=1`」在此精确化：候选节点取 `ei` 是对的（`IPD(fs)=6` 被 pred/processed 双否），但位置条件靠「排在臂起点之前」这一支满足。
 
-2. **触发之后发射变了吗？—— 几乎没变。** 两代次各编译形 9（`--compile --optimize=release-fast --no-debug-info` + `ZIGPHP_AOT_KEEP_TEMP=1`）取 `main.zig`：均 **1510 行**，md5 `c079ef6bc571ab6c733ce68b5a5e637f`（HEAD）vs `5819b4a34ba6aacc3a0fdd97609d167a`（落地批），`diff` 实测 **只有 1 行注释**（`:419` `// Cleanup: release all allocated values` → `// Cleanup`）；**运行时 stdout 逐字不变** = `T9 hit=3 sum=3 T9 b2 T9 else`（PHP 真值 `T9 hit=3 sum=3`）。⇒ 九形门在落地批代次仍 **`C006_TL_GATE_DONE total=9 same=7 differs=2`**，红点仍 = 形 7/形 9 ⇒ **§3.17.1 末「预期 `same=8 differs=1`」被实测否证**（该处当时已标注「预测，不是实测」）。
+2. **触发之后发射变了吗？—— 几乎没变。** 两代次各编译形 9（`--optimize=release-fast --no-debug-info` + `ZIGPHP_AOT_KEEP_TEMP=1`）取 `main.zig`：均 **1510 行**，md5 `c079ef6bc571ab6c733ce68b5a5e637f`（HEAD）vs `5819b4a34ba6aacc3a0fdd97609d167a`（落地批），`diff` 实测 **只有 1 行注释**（`:419` `// Cleanup: release all allocated values` → `// Cleanup`）；**运行时 stdout 逐字不变** = `T9 hit=3 sum=3 T9 b2 T9 else`（PHP 真值 `T9 hit=3 sum=3`）。⇒ 九形门在落地批代次仍 **`C006_TL_GATE_DONE total=9 same=7 differs=2`**，红点仍 = 形 7/形 9 ⇒ **§3.17.1 末「预期 `same=8 differs=1`」被实测否证**（该处当时已标注「预测，不是实测」）。
 
 3. **为什么惰性？—— 动作在行走之后，帧界在行走之前。** 本帧上界 `then_end` 于**递归行走之前**由 `:8837–:8854` 求出：形 9 读数 `ei_fb=2 < blk_i=4` ⇒ 第一析取支不采，`else_branch_start` 缺失或不大于 `blk_i` ⇒ `then_end = end_idx = 9`；随后 `:8859` 的 `generateLabelDrivenBlockRange(writer, func, blk_i=4, then_end=9, …)` **已把兄弟臂块 5..8 线性吞进本臂并发射成顺序语句**（= C 类症状：臂间互斥丢失）。兜底支在行走**返回之后**才改判 `merge_bi`，只能决定「帧之后 merge 内容在哪发」，**无法撤回已发射的臂体** ⇒ 对形 9 **必要不充分**。
 
@@ -1228,7 +1228,7 @@ G12 zig build test     RC=0；Build Summary: 21/21 steps succeeded; 326/326 test
 
 **插桩口径**：1 枚探针 `[R15-X]`（`generateForFromLabels` 出口判定区入口，干净代次 `:14923` 之前）打印 13 字段（`lbl/ci/bi/li/ei/elbl/en/defer/inb/tk/hop/hlbl/hoplt/nlfi`），其中 `tk` 为终止符类别（0=`br` 1=`cond_br` 2=其他 9=null，**按 `ir.zig:568` 的 `Terminator` 变体实测写就**，首版误用 `.abort` 已纠）、`hop`/`hlbl` 为 `.br` 目标按指针反查所得索引与标签（找不到记 `999999/NONE`）；另 9 枚 `[R15-RT] site=N`（九个 `return` 站点各一，其中 `:13345`/`:13364` 两早退站点用「仅 `ci/en/defer/inb/nlfi`」的精简模板，防 ReleaseSafe 读 `undefined` 即 panic）。代次 `fbe6382a`/32797 → **32825 行**（净插桩 +28）。**全部走 stderr，无一字进 `writer`。**
 
-**中性双证（实测）**：`R15_SHADOW_DONE total=79 hit_scripts=39 compile_fail=0 drift_ok=68 drift_diff=0 drift_notemp=0 norow=0` ⇒ 68 语料默认档（`--compile --no-debug-info`）的 `main.zig` 行数+md5 与冻结基线**逐字节等值**。**口径差异如实登记**：本轮未在插桩代次上跑九形门 stdout 对比（R9–R12 曾跑），形面属主读数取自探针行本身；九形门读数见本末「还原与十二腿门链」。
+**中性双证（实测）**：`R15_SHADOW_DONE total=79 hit_scripts=39 compile_fail=0 drift_ok=68 drift_diff=0 drift_notemp=0 norow=0` ⇒ 68 语料默认档（`--no-debug-info`）的 `main.zig` 行数+md5 与冻结基线**逐字节等值**。**口径差异如实登记**：本轮未在插桩代次上跑九形门 stdout 对比（R9–R12 曾跑），形面属主读数取自探针行本身；九形门读数见本末「还原与十二腿门链」。
 
 **全量读数（150 条 `[R15-X]` 事件，14 个等价类）**：
 
@@ -1287,7 +1287,7 @@ G12 zig build test     RC=0；Build Summary: 21/21 steps succeeded; 326/326 test
 
 ### 3.21 R16 生成码侧只读复证：形 7 的实际形态 = **缺二级守卫 + 末臂整体丢失**，且其链**无 `if_merge_` 块**（2026-10-05，零插桩、零源码改动）
 
-**取证方式（无任何写操作风险）**：直接用十二腿门链刚复验过的干净二进制 `./zig-out/bin/php-interpreter`（时间戳 22:49:11，代次归属由漂移腿 `diff=0` 自证）跑两件事 —— ① `ZIGPHP_AOT_KEEP_TEMP=1 --compile --optimize=release-fast --no-debug-info` 取生成码；② `--compile --dump-ir` 取 IR。**`native_linker.zig` 全程未改（`grep -c R16` = 0，md5 仍 `fbe6382a…`），产物用后即删。**
+**取证方式（无任何写操作风险）**：直接用十二腿门链刚复验过的干净二进制 `./zig-out/bin/php-aot`（时间戳 22:49:11，代次归属由漂移腿 `diff=0` 自证）跑两件事 —— ① `ZIGPHP_AOT_KEEP_TEMP=1 --optimize=release-fast --no-debug-info` 取生成码；② `--dump-ir` 取 IR。**`native_linker.zig` 全程未改（`grep -c R16` = 0，md5 仍 `fbe6382a…`），产物用后即删。**
 
 **症状复现（与九形门同判）**：AOT stdout = `T7 branch3`，PHP 真值 = `T7 hit=3 sum=3`。
 

@@ -1,7 +1,7 @@
 #!/bin/bash
 # 临时：方案 B 影子口径的回归面量化（只编译，不运行；统计 [RC5B-SHADOW] 命中）。用后删除。
 cd /Users/wangjianjun/products/parser || exit 1
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 total=0; hit=0; fail=0
 T=$(mktemp -d /tmp/rc5b_files.XXXXXX)
 ls fuzzy_scripts_720/pass/*.php > "$T/list"
@@ -12,7 +12,7 @@ while IFS= read -r f; do
   name=$(basename "$f" .php)
   total=$((total+1))
   err="/tmp/rc5b_${name}.err"
-  timeout 120 "$BIN" --compile --no-debug-info --output="/tmp/aot_compile_rc5b_${name}" "$f" >/dev/null 2>"$err"
+  timeout 120 "$BIN" --no-debug-info --output="/tmp/aot_compile_rc5b_${name}" "$f" >/dev/null 2>"$err"
   rc=$?
   rm -f "/tmp/aot_compile_rc5b_${name}"
   if [ $rc -ne 0 ]; then

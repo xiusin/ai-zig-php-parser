@@ -32,7 +32,7 @@
 #   语料 .php 源零删除（§七-9）；冒烟通道 ONLY=l_semi_arm_list ⇒ 改写 .smoke.tsv，**绝不覆盖**注册表。
 set -u
 cd "$(dirname "$0")/../.." || exit 1
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP="/opt/homebrew/bin/php"
 OUT="fuzzy_scripts_720/tmp/c010l_switch_armslot_tmp.tsv"
 ONLY="${ONLY:-}"
@@ -105,7 +105,7 @@ while IFS='|' read -r sid stpl; do
   php_err=0
   if [ "$prc" != 0 ] || grep -qE 'Parse error|syntax error|Fatal error' "$T/$sid.php.out"; then php_err=1; fi
 
-  timeout 120 "$BIN" --compile --no-debug-info --output="$T/aot_compile_c010l_${sid}_tmp" "$SRC" >"$T/$sid.clog" 2>&1
+  timeout 120 "$BIN" --no-debug-info --output="$T/aot_compile_c010l_${sid}_tmp" "$SRC" >"$T/$sid.clog" 2>&1
   if [ ! -x "$T/aot_compile_c010l_${sid}_tmp" ]; then
     aot_l=$(normlog < "$T/$sid.clog" | jlines)
     if [ "$php_err" = 1 ]; then

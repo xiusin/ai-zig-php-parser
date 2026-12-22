@@ -190,7 +190,7 @@
 建议修改：
 ```bash
 # 过滤调试输出
-./zig-out/bin/php-interpreter --compile ... 2>&1 | \
+./zig-out/bin/php-aot ... 2>&1 | \
   grep -v "setTerminator" | \
   grep -v "Optimizer:" | \
   grep -v "mem2reg:" | \

@@ -333,26 +333,26 @@ pub fn compile(
 ### 1. 单元测试
 ```bash
 # 测试依赖解析
-./zig-out/bin/php-interpreter --compile tests/aot/require_test.php
+./zig-out/bin/php-aot tests/aot/require_test.php
 
 # 测试多文件编译
-./zig-out/bin/php-interpreter --compile --output=/tmp/multi tests/aot/require_test.php
+./zig-out/bin/php-aot --output=/tmp/multi tests/aot/require_test.php
 /tmp/multi
 ```
 
 ### 2. 集成测试
 ```bash
 # 测试复杂依赖
-./zig-out/bin/php-interpreter --compile tests/aot/complex_require.php
+./zig-out/bin/php-aot tests/aot/complex_require.php
 
 # 测试循环依赖检测
-./zig-out/bin/php-interpreter --compile tests/aot/circular_require.php
+./zig-out/bin/php-aot tests/aot/circular_require.php
 ```
 
 ### 3. 性能测试
 ```bash
 # 测试大型项目
-./zig-out/bin/php-interpreter --compile --verbose large_project/index.php
+./zig-out/bin/php-aot --verbose large_project/index.php
 ```
 
 ## 时间估算

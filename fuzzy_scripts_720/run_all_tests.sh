@@ -9,7 +9,7 @@ FUZZY_DIR="$SCRIPT_DIR/fuzzy_scripts_720"
 PASS_DIR="$FUZZY_DIR/pass"
 FAIL_COMPILE_DIR="$FUZZY_DIR/fail_compile"
 FAIL_RUNTIME_DIR="$FUZZY_DIR/fail_runtime"
-INTERPRETER="$SCRIPT_DIR/zig-out/bin/php-interpreter"
+INTERPRETER="$SCRIPT_DIR/zig-out/bin/php-aot"
 TEMP_DIR="/tmp/aot_fuzzy_720_$$"
 PROGRESS_FILE="$FUZZY_DIR/.test_progress"
 REPORT_FILE="$FUZZY_DIR/full_report.md"
@@ -84,7 +84,7 @@ run_test() {
 
     # AOT 编译
     local compile_output compile_exit
-    compile_output=$(timeout "$COMPILE_TIMEOUT" "$INTERPRETER" --compile --output="$aot_binary" "$script_path" 2>&1)
+    compile_output=$(timeout "$COMPILE_TIMEOUT" "$INTERPRETER" --output="$aot_binary" "$script_path" 2>&1)
     compile_exit=$?
     if [ $compile_exit -ne 0 ]; then
         echo "  [FAIL_COMPILE] $script_name"

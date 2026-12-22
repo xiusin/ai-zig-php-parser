@@ -107,13 +107,13 @@
 
 ```bash
 # Debug 模式（快速编译）
-./php-interpreter --compile --optimize=debug script.php
+./php-aot --optimize=debug script.php
 
 # Release-Safe 模式（平衡）
-./php-interpreter --compile --optimize=release-safe script.php
+./php-aot --optimize=release-safe script.php
 
 # Release-Fast 模式（最大性能）
-./php-interpreter --compile --optimize=release-fast script.php
+./php-aot --optimize=release-fast script.php
 ```
 
 ## 下一步优化方向

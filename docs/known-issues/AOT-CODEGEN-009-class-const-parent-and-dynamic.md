@@ -5,13 +5,13 @@
 **性质**: 混合 —— A/B 在**发射/IR 侧**（`src/aot/ir_generator.zig` 的 `::class` 快速路径），C/D 在**运行时侧**（`php_get_class_constant_dynamic`）
 **状态**: **OPEN（四面已独立探针实测并进门；修复待裁决，未动一字节源码）**
 **发现日期**: 2026-10-07（任务 #114，替身探针 `f004_ro_unser_tmp.php` 的 `class_const` 形；该形同时受 AOT-CODEGEN-008 §3B 影响，故本单改用**无链直线探针**取证）
-**触发档**: 默认档（`--compile --no-debug-info`）
+**触发档**: 默认档（`--no-debug-info`）
 
 **代次锚点（本轮实测）**
 
 | 资产 | md5 | 行数 |
 |---|---|---|
-| `zig-out/bin/php-interpreter` | `1f15e4ce9b5c9cdaaef7cabf5efb9c76` | — |
+| `zig-out/bin/php-aot` | `1f15e4ce9b5c9cdaaef7cabf5efb9c76` | — |
 | `src/aot/ir_generator.zig` | `cb53c2da7d4fe2e1f62b728511f7c3ea` | 9732 |
 | `src/aot/native_linker.zig` | `fbe6382a2e0904b6740d771b88c409c7` | 32797 |
 | `src/aot/runtime_lib_template.zig` | `008b7b639f1069cb73e443064e115ed1` | 30810 |
@@ -58,7 +58,7 @@ if (std.mem.eql(u8, class_name, "parent") or std.mem.eql(u8, class_name, "static
 
 ```bash
 cd /Users/wangjianjun/products/parser
-ZIGPHP_AOT_KEEP_TEMP=1 timeout 120 zig-out/bin/php-interpreter --compile \
+ZIGPHP_AOT_KEEP_TEMP=1 timeout 120 zig-out/bin/php-aot \
   --output=/tmp/aot_compile_c009_b_tmp fuzzy_scripts_720/tmp/c009_b_no_parent_tmp.php
 # 字符串表（element 0 在文件行 9 ⇒ index = 文件行 − 9）
 awk 'NR>=9 && NR<=22 {printf "[%d] %s\n", NR-9, $0}' .zigphp_aot_build_<pid>/main.zig

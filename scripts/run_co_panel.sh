@@ -19,7 +19,7 @@
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-COMPILER="$ROOT/zig-out/bin/php-interpreter"
+COMPILER="$ROOT/zig-out/bin/php-aot"
 
 COMPILE_TIMEOUT="${CO_PANEL_COMPILE_TIMEOUT:-1800}"
 RUN_TIMEOUT="${CO_PANEL_RUN_TIMEOUT:-10}"
@@ -133,7 +133,7 @@ compile_one() {
     local attempt rc size
     for attempt in 1 2; do
         rm -f "$out"
-        ( cd "$ROOT" && "$TIMEOUT_BIN" "$COMPILE_TIMEOUT" "$COMPILER" --compile "$f" --output="$out" ) >"$log" 2>&1
+        ( cd "$ROOT" && "$TIMEOUT_BIN" "$COMPILE_TIMEOUT" "$COMPILER" "$f" --output="$out" ) >"$log" 2>&1
         rc=$?
         if [ "$rc" -eq 0 ] && [ -s "$out" ]; then
             return 0

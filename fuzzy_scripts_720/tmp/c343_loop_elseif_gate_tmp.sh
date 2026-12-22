@@ -18,7 +18,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 90
 PHP=/opt/homebrew/bin/php
-AOT="${AOT_BIN:-zig-out/bin/php-interpreter}"
+AOT="${AOT_BIN:-zig-out/bin/php-aot}"
 T="$(mktemp -d /tmp/c343loop.XXXXXX)"
 trap 'rm -rf "$T"' EXIT
 OUT="${TSV_OUT:-fuzzy_scripts_720/tmp/c343_loop_elseif_tmp.tsv}"
@@ -157,7 +157,7 @@ ALL_ARMS="w1 w2 w3 w4 d1 f1 f2 f3 f4 f6 g_for g_while"
 START=$(date +%s); narms=0; same=0; diff=0; cfail=0; tfail=0
 for a in $ALL_ARMS; do
   narms=$((narms+1))
-  timeout 300 "$AOT" --compile --output="$T/aot_compile_$a" "$T/$a.php" >"$T/$a.c.log" 2>&1
+  timeout 300 "$AOT" --output="$T/aot_compile_$a" "$T/$a.php" >"$T/$a.c.log" 2>&1
   if [ $? -ne 0 ] || [ ! -s "$T/aot_compile_$a" ]; then
     printf '%s\tCOMPILE_FAIL\t-\t%s\n' "$a" "$(grep -m1 'error:' "$T/$a.c.log" | cut -c1-160)" >>"$OUT"; cfail=$((cfail+1)); rm -f "$T/aot_compile_$a"; continue
   fi

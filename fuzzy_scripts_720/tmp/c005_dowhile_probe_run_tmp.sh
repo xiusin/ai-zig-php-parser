@@ -10,14 +10,14 @@
 #   不证站点③ 正确，也不否证它；站点③ 仍是未覆盖缺口。
 cd /Users/wangjianjun/products/parser || exit 1
 PHP=/opt/homebrew/bin/php
-BIN=./zig-out/bin/php-interpreter
+BIN=./zig-out/bin/php-aot
 total=0
 same=0
 differs=0
 for f in c005_rc5fi_only_tmp c005_rc5fj_only_tmp; do
   src="fuzzy_scripts_720/tmp/$f.php"
   out="/tmp/aot_compile_$f"
-  timeout 300 "$BIN" --compile --no-debug-info --output="$out" "$src" 2>/tmp/aotc_$f.err
+  timeout 300 "$BIN" --no-debug-info --output="$out" "$src" 2>/tmp/aotc_$f.err
   rc_c=$?
   if [ $rc_c -ne 0 ]; then
     echo "COMPILE_FAIL|$f|rc=$rc_c"

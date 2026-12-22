@@ -25,7 +25,7 @@
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-COMPILER="$ROOT/zig-out/bin/php-interpreter"
+COMPILER="$ROOT/zig-out/bin/php-aot"
 
 COMPILE_TIMEOUT="${UNINIT_COMPILE_TIMEOUT:-900}"
 RUN_TIMEOUT="${UNINIT_RUN_TIMEOUT:-10}"
@@ -93,7 +93,7 @@ compile_one() {
     for attempt in 1 2; do
         rm -f "$out"
         ( cd "$ROOT" && "$TIMEOUT_BIN" "$COMPILE_TIMEOUT" "$COMPILER" \
-            --compile "$f" --optimize="$opt" --output="$out" ) >"$log" 2>&1
+            "$f" --optimize="$opt" --output="$out" ) >"$log" 2>&1
         rc=$?
         if [ "$rc" -eq 0 ] && [ -s "$out" ]; then
             return 0

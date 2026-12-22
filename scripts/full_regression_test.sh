@@ -11,7 +11,7 @@
 
 set -u
 
-INTERPRETER="zig-out/bin/php-interpreter"
+INTERPRETER="zig-out/bin/php-aot"
 RESULTS_FILE="/tmp/aot_full_regression.txt"
 PARALLEL_JOBS=${PARALLEL_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)}
 TMP_RESULTS="/tmp/aot_results_$$"
@@ -61,7 +61,7 @@ test_single() {
     local output_bin="$dir/aot_compile_$base"
 
     # 编译（并行安全，AOT 编译器使用进程唯一临时目录）
-    local compile_output=$(timeout 60 $INTERPRETER --compile --no-debug-info "$php_file" 2>&1)
+    local compile_output=$(timeout 60 $INTERPRETER --no-debug-info "$php_file" 2>&1)
     local compile_rc=$?
 
     if [ $compile_rc -ne 0 ]; then

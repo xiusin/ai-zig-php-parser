@@ -24,7 +24,7 @@
 # 铁律：禁止删除任何 .php 源；全部命令带 timeout；产物与 /tmp 工作区收尾按显式路径删除。
 cd /Users/wangjianjun/products/parser || exit 1
 
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP_BIN="/opt/homebrew/bin/php"
 SRC_DIR="fuzzy_scripts_720/pass"
 TMP_DIR="fuzzy_scripts_720/tmp"
@@ -109,7 +109,7 @@ for n in $names; do
     cg=$(ctrl_gen "$n" "$ctl")
     cv=$(ctrl_verdict "$n" "$cidx")
     out="$WORK/aot_compile_${n}_${arm}"; cerr="$WORK/${n}_${arm}.cerr"
-    ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --compile --no-debug-info \
+    ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --no-debug-info \
       --aot-enable-pass=licm --aot-max-iterations=$it --aot-disable-pass=cfg-cleanup \
       --output="$out" "$f" >"$cerr" 2>&1
     c_rc=$?

@@ -31,7 +31,7 @@ pub const SyntaxMode = compiler.SyntaxMode;
 
 **测试结果**：
 ```bash
-$ ./zig-out/bin/php-interpreter --compile --verbose tests/aot/require_test.php
+$ ./zig-out/bin/php-aot --verbose tests/aot/require_test.php
 Resolving dependencies...
   Files to compile: 3
   Compiling: .../lib/Math.php
@@ -184,7 +184,7 @@ runtime.Value.initInt(args[0].toInt())
 ### 测试验证（5分钟）
 ```bash
 # 编译
-./zig-out/bin/php-interpreter --compile --output=/tmp/require_test tests/aot/require_test.php
+./zig-out/bin/php-aot --output=/tmp/require_test tests/aot/require_test.php
 
 # 运行
 /tmp/require_test

@@ -7,7 +7,7 @@ set -uo pipefail
 SCRIPT_DIR="/Users/wangjianjun/products/parser"
 FUZZY_DIR="$SCRIPT_DIR/fuzzy_scripts_720"
 PASS_DIR="$FUZZY_DIR/pass"
-INTERPRETER="$SCRIPT_DIR/zig-out/bin/php-interpreter"
+INTERPRETER="$SCRIPT_DIR/zig-out/bin/php-aot"
 TEMP_DIR="/tmp/aot_regression_$$"
 REPORT_FILE="$FUZZY_DIR/regression_report.md"
 FAIL_LOG="$FUZZY_DIR/regression_failures.tsv"
@@ -132,7 +132,7 @@ for script in "$PASS_DIR"/*.php; do
     fi
 
     # AOT 编译
-    run_capture_timeout "$COMPILE_TIMEOUT" compile_output compile_exit "$INTERPRETER" --compile --output="$aot_binary" "$script"
+    run_capture_timeout "$COMPILE_TIMEOUT" compile_output compile_exit "$INTERPRETER" --output="$aot_binary" "$script"
     if [ "$compile_exit" -ne 0 ]; then
         echo "FAIL_COMPILE"
         err_summary=$(echo "$compile_output" | tail -5 | tr '\n' ' ' | head -c 200)

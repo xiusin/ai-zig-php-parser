@@ -28,7 +28,7 @@
 #      固化坑：`--compile` 遇 `Parse error` 时**退出码仍为 0 且不产出二进制** ⇒ 编译失败判据取「产物不可执行」
 set -u
 cd "$(dirname "$0")/../.." || exit 1
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP="/opt/homebrew/bin/php"
 OUT="fuzzy_scripts_720/tmp/c010_keyword_case_tmp.tsv"
 T=$(mktemp -d /tmp/c010kw.XXXXXX)
@@ -86,7 +86,7 @@ for s in kw_echo_ctl kw_echo_title kw_echo_upper kw_print_ctl kw_print_title \
   printf '<?php\n' > "$SRC"
   body_for "$s" >> "$SRC"
 
-  timeout 120 "$BIN" --compile --output="$T/aot_compile_c010_${s}_tmp" "$SRC" >"$T/$s.compile.log" 2>&1
+  timeout 120 "$BIN" --output="$T/aot_compile_c010_${s}_tmp" "$SRC" >"$T/$s.compile.log" 2>&1
   # 固化坑：`--compile` 遇 Parse error 时**退出码仍为 0** 且不产出二进制 ⇒ 判据取「产物不可执行」
   if [ ! -x "$T/aot_compile_c010_${s}_tmp" ]; then
     echo "$s|php_rc=NA|aot_rc=NA|COMPILE_FAIL|$(tail -2 "$T/$s.compile.log" | tr '\n|' '||')||" >> "$OUT"

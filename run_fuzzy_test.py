@@ -15,7 +15,7 @@ from datetime import datetime
 SCRIPT_DIR = "/Users/tuoke/Desktop/ai-zig-php-parser/zig-php-parser"
 FUZZY_DIR = os.path.join(SCRIPT_DIR, "fuzzy_scripts")
 PASS_DIR = os.path.join(FUZZY_DIR, "pass")
-INTERPRETER = os.path.join(SCRIPT_DIR, "zig-out/bin/php-interpreter")
+INTERPRETER = os.path.join(SCRIPT_DIR, "zig-out/bin/php-aot")
 TEMP_DIR = f"/tmp/aot_fuzzy_test_{os.getpid()}"
 
 # 排除模式
@@ -66,7 +66,7 @@ def run_test(script_path):
     output_name = script_name.replace('.php', '')
     aot_binary = os.path.join(TEMP_DIR, output_name)
     compile_output, compile_exit = run_command(
-        f"timeout 30 {INTERPRETER} --compile --output={aot_binary} {script_path}"
+        f"timeout 30 {INTERPRETER} --output={aot_binary} {script_path}"
     )
 
     if compile_exit != 0:

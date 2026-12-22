@@ -16,7 +16,7 @@ fi
 #   3. 小数精度微差（如 2.7182818284591 vs 2.718281828459）
 
 DIR="fuzzy_scripts/fail_runtime"
-INTERPRETER="zig-out/bin/php-interpreter"
+INTERPRETER="zig-out/bin/php-aot"
 RESULTS_FILE="/tmp/aot_batch_results.txt"
 
 # 规范化输出：去除 AOT 已知限制导致的差异
@@ -78,7 +78,7 @@ for php_file in "$DIR"/*.php; do
     output_bin="$DIR/aot_compile_$base"
 
     # 编译（带超时）
-    compile_output=$("$TIMEOUT_BIN" 60 $INTERPRETER --compile --no-debug-info "$php_file" 2>&1)
+    compile_output=$("$TIMEOUT_BIN" 60 $INTERPRETER --no-debug-info "$php_file" 2>&1)
     compile_rc=$?
 
     if [ $compile_rc -ne 0 ]; then

@@ -18,7 +18,7 @@ for php_file in "$FUZZY_DIR"/test_*.php; do
     [ -f "$php_file" ] || continue
     basename=$(basename "$php_file" .php)
     
-    timeout 60 "$PHP_INTERPRETER" --compile --output="$TMP_DIR/$basename" "$php_file" 2>/dev/null
+    timeout 60 "$PHP_INTERPRETER" --output="$TMP_DIR/$basename" "$php_file" 2>/dev/null
     
     php "$php_file" > "$TMP_DIR/${basename}_php.txt" 2>&1
     timeout 10 "$TMP_DIR/$basename" > "$TMP_DIR/${basename}_aot.txt" 2>&1

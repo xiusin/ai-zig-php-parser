@@ -26,3 +26,5 @@ fuzzy_scripts_720/tmp/
 *.o
 laravel_test
 *.py
+*.expected
+.skip

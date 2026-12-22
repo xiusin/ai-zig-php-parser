@@ -1,5 +1,5 @@
 #!/bin/bash
-PHP_INTERPRETER="./zig-out/bin/php-interpreter"
+PHP_INTERPRETER="./zig-out/bin/php-aot"
 FUZZY_DIR="fuzzy_scripts"
 REPORT_DIR="/tmp/fuzzy_report_$$"
 REPORT_FILE="/Users/tuoke/Desktop/ai-zig-php-parser/zig-php-parser/fuzzy_test_full_report.txt"
@@ -22,7 +22,7 @@ for php_file in "$FUZZY_DIR"/test_*.php; do
     
     echo "=== [$basename] ===" >> "$REPORT_FILE"
     
-    compile_output=$(timeout 60 "$PHP_INTERPRETER" --compile --output="$REPORT_DIR/$basename" "$php_file" 2>&1)
+    compile_output=$(timeout 60 "$PHP_INTERPRETER" --output="$REPORT_DIR/$basename" "$php_file" 2>&1)
     compile_status=$?
     
     if [ $compile_status -ne 0 ] || [ ! -f "$REPORT_DIR/$basename" ]; then

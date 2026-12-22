@@ -3,7 +3,7 @@
 # 使用规范化规则对比 AOT 与 PHP 输出
 
 DIR="fuzzy_scripts_73"
-INTERPRETER="zig-out/bin/php-interpreter"
+INTERPRETER="zig-out/bin/php-aot"
 RESULTS_FILE="/tmp/aot_full_scan_results.txt"
 
 normalize_output() {
@@ -65,7 +65,7 @@ for php_file in "$DIR"/*.php; do
     esac
 
     # 编译（带超时）
-    compile_output=$(timeout 60 $INTERPRETER --compile --no-debug-info "$php_file" 2>&1)
+    compile_output=$(timeout 60 $INTERPRETER --no-debug-info "$php_file" 2>&1)
     compile_rc=$?
 
     if [ $compile_rc -ne 0 ]; then

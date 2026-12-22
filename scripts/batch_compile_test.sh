@@ -7,7 +7,7 @@ total=0
 for f in fuzzy_scripts_720/pass/*.php fuzzy_scripts_720/fail_runtime/*.php fuzzy_scripts_720/fail_compile/*.php; do
     if [ -f "$f" ]; then
         total=$((total+1))
-        result=$(zig-out/bin/php-interpreter --compile --output=/tmp/aot_regtest "$f" 2>&1 | tail -1)
+        result=$(zig-out/bin/php-aot --output=/tmp/aot_regtest "$f" 2>&1 | tail -1)
         if echo "$result" | grep -q "Success"; then
             pass=$((pass+1))
         else

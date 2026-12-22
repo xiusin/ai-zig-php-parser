@@ -50,7 +50,7 @@ if_merge_5: throw                                ← 外层共享延续
 
 ```bash
 cd /Users/wangjianjun/products/parser
-./zig-out/bin/php-interpreter --compile --output=/tmp/v5.aot \
+./zig-out/bin/php-aot --output=/tmp/v5.aot \
   /tmp/laravel-aot-probe/probes/v5.php
 # 修复前：
 # [AST-DIRECT-FAIL] function=__main__ unprocessed blocks: 9:if_then_8

@@ -19,7 +19,7 @@
 # 真值 /opt/homebrew/bin/php；归一化 = 官方 harness 同款。铁律：禁删 .php 源；产物 aot_compile_* 即时删；全命令带 timeout。
 cd /Users/wangjianjun/products/parser || exit 1
 
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP_BIN="/opt/homebrew/bin/php"
 SRC_DIR="fuzzy_scripts_720/pass"
 TMP_DIR="fuzzy_scripts_720/tmp"
@@ -62,7 +62,7 @@ run_case() {
   # $1=shape $2=label $3=flags(extra, 可为空)  依赖 $php_norm
   local name="$1" label="$2" flags="$3"
   local f="$SRC_DIR/$name.php" out="$WORK/aot_compile_${name}_${label}" cerr="$WORK/${name}_${label}.cerr"
-  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 $BIN --compile --no-debug-info $TRIG $flags --output="$out" "$f" >"$cerr" 2>&1
+  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 $BIN --no-debug-info $TRIG $flags --output="$out" "$f" >"$cerr" 2>&1
   local c_rc=$?
   local tdir gen="NOTEMP"
   tdir=$(awk '/preserved/ {print $NF; exit}' "$cerr")

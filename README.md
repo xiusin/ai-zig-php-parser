@@ -1,6 +1,6 @@
-# PHP 8.5 Interpreter in Zig
+# PHP 8.5 AOT Compiler in Zig
 
-A comprehensive PHP 8.5 compatible interpreter implemented in Zig, featuring modern PHP language constructs, complete standard library support, and advanced runtime features.
+A PHP 8.5 Ahead-of-Time compiler implemented in Zig. Compiles PHP source code directly to native executables — no interpreter, no bytecode, no runtime dependency.
 
 ## Features
 
@@ -12,14 +12,18 @@ A comprehensive PHP 8.5 compatible interpreter implemented in Zig, featuring mod
 - ✅ Error handling with exceptions and try-catch-finally
 - ✅ PHP 8.5 new features (pipe operator, clone with, URI extension)
 
-### Runtime Features
-- ✅ Automatic garbage collection with cycle detection
-- ✅ Reflection system for runtime introspection
-- ✅ Attribute system for metadata annotation
-- ✅ Magic methods support (__construct, __destruct, etc.)
-- ✅ Property hooks (PHP 8.4 feature)
+### AOT Compilation
+- ✅ Type Inference — static type analysis
+- ✅ SSA-based IR — Static Single Assignment intermediate representation
+- ✅ Optimizer — DCE, constant folding, inlining, CSE, LICM, loop unrolling
+- ✅ Native Code Generation — direct compilation to machine code
+- ✅ Cross-compilation — compile for any supported platform from any host
+- ✅ Dead Code Elimination — only includes used runtime functions
+- ✅ Debug Information — DWARF debug info for debugging compiled binaries
+- ✅ Multi-file Support — handles include/require dependencies automatically
+- ✅ Go-style Coroutine Runtime — built-in M:N scheduler with channels
 
-### Standard Library
+### Standard Library (AOT-compiled)
 - ✅ Array functions (array_map, array_filter, array_reduce, etc.)
 - ✅ String functions (strlen, substr, str_replace, etc.)
 - ✅ Math functions (abs, round, sqrt, pow, etc.)
@@ -31,197 +35,94 @@ A comprehensive PHP 8.5 compatible interpreter implemented in Zig, featuring mod
 ## Installation
 
 ### Prerequisites
-- Zig 0.15.2 or later
+- Zig 0.16.0
 - libc (for system integration)
 
 ### Building from Source
 
 ```bash
 git clone <repository-url>
-cd php-interpreter
+cd parser
 zig build
 ```
 
-The compiled interpreter will be available at `./zig-out/bin/php-interpreter`.
+The compiled AOT compiler will be available at `./zig-out/bin/php-aot`.
 
 ## Usage
 
-### Basic Usage
-
-```bash
-# Run a PHP file with interpreter
-./zig-out/bin/php-interpreter script.php
-
-# Run with arguments
-./zig-out/bin/php-interpreter script.php arg1 arg2
-```
-
-### AOT Compilation (Ahead-of-Time)
-
-The interpreter includes a powerful AOT compiler that can compile PHP code directly to native executables, eliminating the need for a PHP runtime at execution time.
+### Basic Compilation
 
 ```bash
 # Compile PHP to native executable
-./zig-out/bin/php-interpreter --compile hello.php
+./zig-out/bin/php-aot hello.php
 
 # Compile with custom output name
-./zig-out/bin/php-interpreter --compile --output=myapp hello.php
+./zig-out/bin/php-aot --output=myapp hello.php
 
 # Compile with optimizations
-./zig-out/bin/php-interpreter --compile --optimize=release-fast app.php
+./zig-out/bin/php-aot --optimize=release-fast --static app.php
 
 # Compile for a specific target platform
-./zig-out/bin/php-interpreter --compile --target=x86_64-linux-gnu app.php
+./zig-out/bin/php-aot --target=x86_64-linux-gnu app.php
 
 # Generate fully static executable
-./zig-out/bin/php-interpreter --compile --static app.php
+./zig-out/bin/php-aot --static app.php
 
 # List all supported target platforms
-./zig-out/bin/php-interpreter --list-targets
+./zig-out/bin/php-aot --list-targets
 ```
 
-#### AOT Compiler Options
+### Compiler Options
 
 | Option | Description |
 |--------|-------------|
-| `--compile` | Enable AOT compilation mode |
-| `--output=<file>` | Specify output file name (default: input name without .php) |
+| `--output=<file>` | Specify output file name (default: aot_compile_\<input\>) |
 | `--target=<triple>` | Target platform (e.g., x86_64-linux-gnu, aarch64-macos-none) |
 | `--optimize=<level>` | Optimization level: debug, release-safe, release-fast, release-small |
 | `--static` | Generate fully static linked executable |
+| `--no-static` | Disable static linking |
+| `--no-debug-info` | Disable debug info (implies strip in non-Debug) |
+| `--no-link` | Skip final link step (emits Zig code) |
 | `--dump-ir` | Dump generated IR for debugging |
 | `--dump-ast` | Dump parsed AST for debugging |
+| `--dump-zig` | Dump generated Zig code |
+| `--emit-asm[=<file>]` | Emit assembly (.s) from Zig compilation |
+| `--emit-llvm-ir[=<file>]` | Emit LLVM IR (.ll) from Zig compilation |
+| `--emit-llvm-bc[=<file>]` | Emit LLVM bitcode (.bc) from Zig compilation |
+| `--mcpu=<cpu>` | Pass -mcpu=\<cpu\> to Zig (e.g. native) |
+| `--zig-flag=<flag>` | Extra flag passed to zig build-exe (repeatable) |
+| `--timing` | Print per-stage AOT compilation timings |
+| `--verify-ir` | Verify IR after each optimization pass |
 | `--verbose` | Verbose output during compilation |
 | `--list-targets` | List all supported target platforms |
+| `--help, -h` | Show help message |
+| `--version, -v` | Show version information |
 
-#### Supported Target Platforms
+### Supported Target Platforms
 
 - **Linux**: x86_64-linux-gnu, x86_64-linux-musl, aarch64-linux-gnu, arm-linux-gnueabihf
 - **macOS**: x86_64-macos-none, aarch64-macos-none
 - **Windows**: x86_64-windows-msvc, x86_64-windows-gnu
 
-#### AOT Compilation Features
+### AOT Compilation Pipeline
 
-- **Type Inference**: Automatically infers types for better code generation
-- **SSA-based IR**: Uses Static Single Assignment form for optimization
-- **Multiple Optimization Levels**: From debug builds to highly optimized releases
-- **Cross-compilation**: Compile for any supported platform from any host
-- **Dead Code Elimination**: Only includes used runtime functions
-- **Debug Information**: DWARF debug info for debugging compiled binaries
-- **Multi-file Support**: Handles include/require dependencies automatically
-
-### Interactive Mode
-```bash
-# Start interactive REPL (if implemented)
-./zig-out/bin/php-interpreter -i
 ```
-
-## Multi-Syntax Mode Support
-
-zig-php supports multiple syntax modes, allowing you to write code in your preferred style. Currently supported modes are PHP (default) and Go.
-
-### Syntax Mode Selection
-
-You can select the syntax mode in three ways:
-
-#### 1. Command Line Argument
-
-```bash
-# Use Go syntax mode
-./zig-out/bin/php-interpreter --syntax=go script.php
-
-# Use PHP syntax mode (default)
-./zig-out/bin/php-interpreter --syntax=php script.php
+PHP Source → Lexer → Parser → AST → Type Inference → IR Generation →
+Optimization → Native Code Generation → Linking → Native Executable
 ```
-
-#### 2. File Directive
-
-Add a syntax directive at the beginning of your file:
-
-```php
-// @syntax: go
-<?php
-// Your Go-style code here
-name = "World"
-echo "Hello, " + name + "\n"
-```
-
-Or with PHP-style directive:
-
-```php
-<?php // @syntax: go
-// Your Go-style code here
-```
-
-#### 3. Configuration File
-
-Create a `.zigphp.json` or `zigphp.config.json` file:
-
-```json
-{
-    "syntax": "go"
-}
-```
-
-### Go Syntax Mode Features
-
-In Go mode, you can write PHP code using Go-like syntax:
-
-| Feature | PHP Mode | Go Mode |
-|---------|----------|---------|
-| Variables | `$name` | `name` |
-| Property access | `$obj->prop` | `obj.prop` |
-| Method calls | `$obj->method()` | `obj.method()` |
-| String concatenation | `$a . $b` | `a + b` |
-
-#### Go Mode Example
-
-```php
-// @syntax: go
-<?php
-
-// Variables without $ prefix
-name = "Alice"
-age = 30
-
-// String concatenation with +
-greeting = "Hello, " + name + "!"
-echo greeting + "\n"
-
-// Class with property access using .
-class Person {
-    public name
-    public age
-    
-    function __construct(name, age) {
-        this.name = name
-        this.age = age
-    }
-    
-    function getInfo() {
-        return "Name: " + this.name + ", Age: " + this.age
-    }
-}
-
-person = new Person("Bob", 25)
-echo person.getInfo() + "\n"
-echo "Age: " + person.age + "\n"
-```
-
-See `examples/go_syntax_demo.php` for a comprehensive demonstration.
 
 ## Extension System
 
-zig-php provides a powerful extension system that allows third-party developers to add new functionality without modifying the core interpreter.
+The compiler supports a powerful extension system for third-party developers.
 
 ### Loading Extensions
 
 ```bash
 # Load a single extension
-./zig-out/bin/php-interpreter --extension=./myextension.so script.php
+./zig-out/bin/php-aot --extension=./myextension.so script.php
 
 # Load multiple extensions
-./zig-out/bin/php-interpreter --extension=./ext1.so --extension=./ext2.so script.php
+./zig-out/bin/php-aot --extension=./ext1.so --extension=./ext2.so script.php
 ```
 
 Or via configuration file:
@@ -237,113 +138,11 @@ Or via configuration file:
 
 ### Extension Development Guide
 
-Extensions are written in Zig and compiled as dynamic libraries. Here's how to create one:
-
-#### 1. Define Extension Functions
-
-```zig
-const std = @import("std");
-
-// Extension API types
-pub const EXTENSION_API_VERSION: u32 = 1;
-pub const ExtensionValue = u64;
-
-// Function callback signature
-pub const ExtensionFunctionCallback = *const fn (*anyopaque, []const ExtensionValue) anyerror!ExtensionValue;
-
-// Define your function
-fn myFunction(_: *anyopaque, args: []const ExtensionValue) anyerror!ExtensionValue {
-    if (args.len < 2) return 0;
-    const a: i64 = @bitCast(args[0]);
-    const b: i64 = @bitCast(args[1]);
-    return @bitCast(a + b);
-}
-```
-
-#### 2. Define Extension Classes
-
-```zig
-// Method callback signature
-pub const ExtensionMethodCallback = *const fn (*anyopaque, *anyopaque, []const ExtensionValue) anyerror!ExtensionValue;
-
-// Define class methods
-fn myMethod(_: *anyopaque, _: *anyopaque, args: []const ExtensionValue) anyerror!ExtensionValue {
-    // Method implementation
-    return 0;
-}
-
-const my_methods = [_]ExtensionMethod{
-    .{
-        .name = "myMethod",
-        .callback = myMethod,
-        .modifiers = .{ .is_public = true },
-        .min_args = 0,
-        .max_args = 2,
-    },
-};
-```
-
-#### 3. Create Extension Entry Point
-
-```zig
-// Extension lifecycle callbacks
-fn extensionInit(_: *anyopaque) anyerror!void {
-    // Initialize resources
-}
-
-fn extensionShutdown(_: *anyopaque) void {
-    // Clean up resources
-}
-
-// Extension definition
-const my_extension = Extension{
-    .info = .{
-        .name = "my_extension",
-        .version = "1.0.0",
-        .api_version = EXTENSION_API_VERSION,
-        .author = "Your Name",
-        .description = "My custom extension",
-    },
-    .init_fn = extensionInit,
-    .shutdown_fn = extensionShutdown,
-    .functions = &my_functions,
-    .classes = &my_classes,
-    .syntax_hooks = null,
-};
-
-// Required entry point - MUST be exported with this exact name
-pub export fn zigphp_get_extension() *const Extension {
-    return &my_extension;
-}
-```
-
-#### 4. Build the Extension
-
-```bash
-# Build as dynamic library
-zig build-lib -dynamic my_extension.zig -o libmy_extension.so
-```
-
-See `examples/extensions/sample_extension.zig` for a complete example.
-
-### Extension API Reference
-
-| Type | Description |
-|------|-------------|
-| `ExtensionInfo` | Extension metadata (name, version, author) |
-| `ExtensionFunction` | Function registration (name, callback, args) |
-| `ExtensionClass` | Class registration (name, methods, properties) |
-| `ExtensionMethod` | Method definition with modifiers |
-| `ExtensionProperty` | Property definition with default value |
-| `SyntaxHooks` | Custom syntax parsing hooks |
+Extensions are written in Zig and compiled as dynamic libraries. See `examples/extensions/sample_extension.zig` for a complete example.
 
 ## Configuration File
 
-zig-php supports configuration files for persistent settings.
-
-### Configuration File Locations
-
-The interpreter looks for configuration in this order:
+The compiler looks for configuration in this order:
 1. `.zigphp.json` in the current directory
 2. `zigphp.config.json` in the current directory
 
@@ -351,7 +150,6 @@ The interpreter looks for configuration in this order:
 
 ```json
 {
-    "syntax": "php",
     "extensions": [
         "./extensions/mysql.so",
         "./extensions/redis.so"
@@ -366,26 +164,15 @@ The interpreter looks for configuration in this order:
 
 | Option | Type | Description |
 |--------|------|-------------|
-| `syntax` | string | Default syntax mode: "php" or "go" |
 | `extensions` | array | List of extension paths to auto-load |
 | `include_paths` | array | Additional paths for include/require |
 | `error_reporting` | number | Error reporting level |
-
-### Configuration Precedence
-
-Command line arguments always take precedence over configuration file settings:
-
-```bash
-# This uses Go mode even if config file specifies PHP
-./zig-out/bin/php-interpreter --syntax=go script.php
-```
 
 ## Examples
 
 ### Basic PHP Script
 ```php
 <?php
-// examples/hello.php
 echo "Hello, World!\n";
 
 $name = "PHP 8.5";
@@ -396,13 +183,12 @@ echo "Welcome to {$name}!\n";
 ### Object-Oriented Programming
 ```php
 <?php
-// examples/oop.php
 class Person {
     public function __construct(
         private string $name,
         private int $age
     ) {}
-    
+
     public function greet(): string {
         return "Hello, I'm {$this->name} and I'm {$this->age} years old.";
     }
@@ -416,8 +202,6 @@ echo $person->greet();
 ### Modern PHP Features
 ```php
 <?php
-// examples/modern.php
-
 // Arrow functions
 $numbers = [1, 2, 3, 4, 5];
 $squared = array_map(fn($x) => $x * $x, $numbers);
@@ -429,55 +213,6 @@ $result = $numbers
     |> array_sum;
 
 echo "Result: {$result}\n";
-
-// Clone with (PHP 8.5)
-$original = new stdClass();
-$original->name = "Original";
-$original->value = 42;
-
-$modified = clone $original with {
-    name: "Modified",
-    value: 84
-};
-
-echo "Original: {$original->name}, Modified: {$modified->name}\n";
-?>
-```
-
-### Attributes and Reflection
-```php
-<?php
-// examples/attributes.php
-
-#[Attribute]
-class Route {
-    public function __construct(
-        public string $path,
-        public string $method = 'GET'
-    ) {}
-}
-
-class Controller {
-    #[Route('/users', 'GET')]
-    public function getUsers(): array {
-        return ['user1', 'user2'];
-    }
-    
-    #[Route('/users', 'POST')]
-    public function createUser(): string {
-        return 'User created';
-    }
-}
-
-// Use reflection to discover routes
-$reflection = new ReflectionClass(Controller::class);
-foreach ($reflection->getMethods() as $method) {
-    $attributes = $method->getAttributes(Route::class);
-    foreach ($attributes as $attribute) {
-        $route = $attribute->newInstance();
-        echo "Route: {$route->method} {$route->path} -> {$method->getName()}\n";
-    }
-}
 ?>
 ```
 
@@ -485,49 +220,43 @@ foreach ($reflection->getMethods() as $method) {
 
 ### Core Components
 
-1. **Lexer** (`src/compiler/lexer.zig`) - Tokenizes PHP source code
-2. **Parser** (`src/compiler/parser.zig`) - Builds Abstract Syntax Tree
-3. **VM** (`src/runtime/vm.zig`) - Executes parsed code
-4. **Type System** (`src/runtime/types.zig`) - Manages PHP's dynamic types
-5. **Garbage Collector** (`src/runtime/gc.zig`) - Automatic memory management
-6. **Standard Library** (`src/runtime/stdlib.zig`) - Built-in functions
-7. **Reflection** (`src/runtime/reflection.zig`) - Runtime introspection
+1. **Lexer** (`src/compiler/lexer.zig`) — Tokenizes PHP source code
+2. **Parser** (`src/compiler/parser.zig`) — Builds Abstract Syntax Tree
+3. **AOT Compiler** (`src/aot/`) — Complete compilation pipeline:
+   - **Type Inference** (`src/aot/type_inference.zig`) — Static type analysis
+   - **Symbol Table** (`src/aot/symbol_table.zig`) — Scope and symbol management
+   - **IR Generator** (`src/aot/ir_generator.zig`) — SSA-based intermediate representation
+   - **Optimizer** (`src/aot/optimizer.zig`) — DCE, constant folding, inlining
+   - **Code Generator** (`src/aot/codegen.zig`) — Native machine code generation
+   - **Runtime Library** (`src/aot/runtime_lib.zig`) — Native PHP runtime support
+   - **Linker** (`src/aot/linker.zig`) — Static linking for multiple platforms
+   - **Diagnostics** (`src/aot/diagnostics.zig`) — Error reporting and warnings
 
-### AOT Compiler Components
-
-The AOT (Ahead-of-Time) compiler is a complete compilation pipeline:
-
-1. **Type Inference** (`src/aot/type_inference.zig`) - Static type analysis
-2. **Symbol Table** (`src/aot/symbol_table.zig`) - Scope and symbol management
-3. **IR Generator** (`src/aot/ir_generator.zig`) - SSA-based intermediate representation
-4. **Optimizer** (`src/aot/optimizer.zig`) - DCE, constant folding, inlining
-5. **Code Generator** (`src/aot/codegen.zig`) - LLVM-based machine code generation
-6. **Runtime Library** (`src/aot/runtime_lib.zig`) - Native PHP runtime support
-7. **Linker** (`src/aot/linker.zig`) - Static linking for multiple platforms
-8. **Diagnostics** (`src/aot/diagnostics.zig`) - Error reporting and warnings
-
-#### AOT Compilation Pipeline
+### Project Structure
 
 ```
-PHP Source → Lexer → Parser → AST → Type Inference → IR Generation →
-Optimization → LLVM Code Generation → Linking → Native Executable
+├── src/
+│   ├── compiler/          # Lexer, parser, AST
+│   ├── aot/               # AOT compiler modules
+│   │   ├── compiler.zig   # Main AOT compiler entry
+│   │   ├── ir.zig         # Intermediate representation
+│   │   ├── ir_generator.zig # IR generation from AST
+│   │   ├── type_inference.zig # Static type analysis
+│   │   ├── codegen.zig    # Native code generation
+│   │   ├── optimizer.zig  # IR optimization passes
+│   │   ├── linker.zig     # Static linking
+│   │   ├── native_linker.zig # Native linker implementation
+│   │   ├── runtime_lib.zig # Native runtime library
+│   │   └── diagnostics.zig # Error reporting
+│   ├── extension/         # Extension system
+│   ├── config/            # Configuration system
+│   ├── benchmark/         # Benchmark utilities
+│   └── main.zig          # Entry point
+├── examples/             # Example PHP scripts
+├── docs/                 # Documentation
+├── scripts/              # Test & utility scripts
+└── build.zig            # Build configuration
 ```
-
-### Memory Management
-
-The interpreter uses a sophisticated garbage collection system:
-- Reference counting for immediate cleanup
-- Cycle detection for circular references
-- Automatic triggering based on memory thresholds
-- Integration with PHP's destructor semantics
-
-### Error Handling
-
-Comprehensive error handling with:
-- Parse errors for syntax issues
-- Runtime exceptions for execution errors
-- Stack traces with file and line information
-- Custom exception classes support
 
 ## Testing
 
@@ -539,64 +268,13 @@ zig build test
 
 # Run AOT compiler tests
 zig build test-aot
-
-# Run PHP compatibility tests
-zig build test-compat
-
-# Run all tests (unit + compatibility)
-zig build test-all
 ```
-
-### Test Coverage
-
-The project includes comprehensive test coverage:
-- Unit tests for individual components
-- Property-based tests for correctness verification
-- Integration tests for end-to-end functionality
-- PHP compatibility tests
-- AOT compiler tests (264 tests covering all modules)
-
-### Property-Based Testing
-
-The interpreter uses property-based testing to verify correctness properties:
-
-```zig
-// Example: String operations preserve UTF-8 encoding
-test "UTF-8 string operations preserve encoding" {
-    // Property: For any valid UTF-8 string, concatenation and substring
-    // operations should maintain valid UTF-8 encoding
-    for (0..100) |_| {
-        const str1 = generateRandomUTF8String();
-        const str2 = generateRandomUTF8String();
-        const concat = str1.concat(str2);
-        try expect(isValidUTF8(concat.data));
-    }
-}
-```
-
-## Performance
-
-### Benchmarks
-
-Current performance characteristics:
-- Function call overhead: ~50ns
-- Object instantiation: ~200ns
-- Array operations: ~10ns per element
-- String operations: ~5ns per character
-- Garbage collection: <1ms for typical workloads
-
-### Optimization Features
-
-- String interning for reduced memory usage
-- Inline caching for method calls
-- Optimized array implementations
-- Efficient memory allocation strategies
 
 ## Compatibility
 
 ### PHP Version Compatibility
 
-The interpreter targets PHP 8.5 compatibility with support for:
+The compiler targets PHP 8.5 compatibility with support for:
 - All PHP 8.0-8.5 language features
 - Standard library functions
 - Error handling semantics
@@ -604,76 +282,22 @@ The interpreter targets PHP 8.5 compatibility with support for:
 
 ### Known Limitations
 
-Current limitations (to be addressed):
-- Some advanced reflection features
-- Certain edge cases in type coercion
-- Performance optimization opportunities
+- Fiber / Generator (yield/yield from) — permanently excluded (AOT native binary has no PHP execution stack)
+- spl, eval, ob — excluded
+- PHP interpreter-only functions (phpinfo, phpversion, etc.)
 
-**AOT Compiler Known Issues**: See [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for detailed information about:
-- 🔴 Nested try-catch variable lifecycle issues
-- ⚠️ Exception handling order differences
-- 📋 Missing features (rand(), generators)
+See [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for detailed information.
 
 ## Development
-
-### Project Structure
-
-```
-├── src/
-│   ├── compiler/          # Lexer, parser, AST, syntax modes
-│   │   └── syntax_mode.zig # Multi-syntax mode support
-│   ├── runtime/           # VM, types, stdlib
-│   ├── extension/         # Extension system
-│   │   ├── api.zig        # Extension API definitions
-│   │   └── registry.zig   # Extension registry
-│   ├── config/            # Configuration system
-│   │   └── loader.zig     # Config file loader
-│   ├── aot/               # AOT compiler modules
-│   │   ├── compiler.zig   # Main AOT compiler entry
-│   │   ├── ir.zig         # Intermediate representation
-│   │   ├── ir_generator.zig # IR generation from AST
-│   │   ├── type_inference.zig # Static type analysis
-│   │   ├── codegen.zig    # LLVM code generation
-│   │   ├── optimizer.zig  # IR optimization passes
-│   │   ├── linker.zig     # Static linking
-│   │   ├── runtime_lib.zig # Native runtime library
-│   │   └── diagnostics.zig # Error reporting
-│   ├── test_*.zig        # Test files
-│   └── main.zig          # Entry point
-├── examples/             # Example PHP scripts
-│   ├── extensions/       # Sample extensions
-│   │   └── sample_extension.zig
-│   └── go_syntax_demo.php # Go syntax mode demo
-├── docs/                 # Documentation
-├── .kiro/specs/         # Specification documents
-└── build.zig            # Build configuration
-```
 
 ### Contributing
 
 1. Follow Zig coding conventions
 2. Add tests for new features
 3. Update documentation
-4. Ensure all tests pass
+4. Ensure all tests pass with `zig build test`
 5. Check for memory leaks
-
-### Building Documentation
-
-```bash
-# Generate API documentation
-zig build docs
-
-# Serve documentation locally
-python -m http.server 8000 -d zig-out/docs
-```
 
 ## License
 
 [License information to be added]
-
-## Acknowledgments
-
-- Zig programming language community
-- PHP language specification
-- Property-based testing methodologies
-- Garbage collection research

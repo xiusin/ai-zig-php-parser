@@ -89,7 +89,7 @@ run_test() {
     # Step 2: AOT编译
     local compile_output
     local compile_exit=0
-    compile_output=$(timeout 30 "$INTERPRETER" --compile --output="$aot_binary" "$script" 2>&1) || compile_exit=$?
+    compile_output=$(timeout 30 "$INTERPRETER" --output="$aot_binary" "$script" 2>&1) || compile_exit=$?
 
     if [ $compile_exit -ne 0 ]; then
         # 编译失败，检查是否PHP也有致命错误

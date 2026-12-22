@@ -6,7 +6,7 @@
 #   纪律：仓库根；全命令 timeout；产物 aot_compile_*；php -l 预检；PHP 输出非空预检（D8 教训⑨）。
 set -u
 cd "$(dirname "$0")/../.." || exit 1
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP="/opt/homebrew/bin/php"
 OUT="fuzzy_scripts_720/tmp/c010_class_ci_tmp.tsv"
 T=$(mktemp -d /tmp/c010m.XXXXXX)
@@ -60,7 +60,7 @@ for s in c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 c11 c12 c13 c14 c15 c16 c17 p1 p2; do
   if [ -z "$ph" ]; then
     printf '%s\tBAD_PROBE_PHP_EMPTY\n' "$s" >>"$OUT"; bad_probe=$((bad_probe+1)); continue
   fi
-  timeout 120 "$BIN" --compile --no-debug-info --output="$T/aot_compile_${s}_tmp" "$f" >"$T/${s}.clog" 2>&1
+  timeout 120 "$BIN" --no-debug-info --output="$T/aot_compile_${s}_tmp" "$f" >"$T/${s}.clog" 2>&1
   if [ -x "$T/aot_compile_${s}_tmp" ]; then
     ao=$(timeout 10 "$T/aot_compile_${s}_tmp" 2>&1 | norm)
     if [ "$ph" = "$ao" ]; then cls="SAME"; else cls="DIFF"; fi

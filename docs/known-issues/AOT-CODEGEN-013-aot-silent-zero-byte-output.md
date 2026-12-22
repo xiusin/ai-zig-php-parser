@@ -5,7 +5,7 @@
 **性质**: **仅 AOT 发射侧**（`native_linker.zig` 生成码语句序；解释器/字节码模式不经此路径）
 **状态**: **R-A / R-C 已落地并全链验收（2026-10-12），F-9 同批已落地（§9：四处「打印 Fatal 后继续」落点改为可捕获 Error，门 R 9 形 `same=8 diff=1`、未捕获面 rc=0→255、主回归 Fail_* 0）**；F-8 / F-10 登记待裁决 ⇒ **F-8 已拆半：F-8a `isDefaultValueAvailable()`/`isOptional()` 由 R-141 落地（恒 SAME），现仅 F-8b `getDefaultValue()` 为 f170 最后阻塞点（待设计分叉，见 012 §14.4）**。详见 §7–§9。
 **发现日期**: 2026-10-12（由交接 §4.2「f170 新面孔」的归因轮产出）
-**触发档**: 默认档（`--compile --no-debug-info`，实测 `-OReleaseFast` 与 `-OReleaseSmall` 同现）
+**触发档**: 默认档（`--no-debug-info`，实测 `-OReleaseFast` 与 `-OReleaseSmall` 同现）
 
 > 文件名 `aot-silent-zero-byte-output` 沿用自本单被推翻的旧论断（见下方自纠块）；实际缺陷以标题为准。重命名会断掉变更文档/门 Q 里的引用，**待老铁点头再改**。
 
@@ -87,7 +87,7 @@ return if (false and reg_61.isNull()) reg_61 else runtime.php_coerce_value(reg_6
 |---|---|
 | `src/aot/native_linker.zig` | `d91e22c4995f9fb7b9fbef23e900a02f` |
 | `src/aot/runtime_lib_template.zig` | `070ca44561fa7f83c651868a41f71a03` |
-| `zig-out/bin/php-interpreter`（**冷编译后代次**，见下注） | `d1443020e764e3b5097e82b8f76e8528` |
+| `zig-out/bin/php-aot`（**冷编译后代次**，见下注） | `d1443020e764e3b5097e82b8f76e8528` |
 | 门 Q `c013_elseif_conj_gate_tmp.sh` | `895f28c5b2e1fb42c032f10a77aecd2f` |
 | 普查门 B `builtin_map_dupkey_census_tmp.sh` | `e9389e2e169779b2df870e3f4f811568` |
 | 门 P `c012_reflection_gate_tmp.sh` | 登记值 `e275bada301d9118b9bd915f89147f49`（39 形代次，见 012 §16.3）——**上表原写 `2da21310…` 属自相矛盾**：同一张表已把 `runtime_lib_template.zig` 记为 `070ca445…`（35 形代次），而 `2da21310…` 是该代次的门 P 脚本，两者本可共存；此处保留两代值并注明适用读数 |

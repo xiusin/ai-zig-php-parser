@@ -7,7 +7,7 @@ set -uo pipefail
 SCRIPT_DIR="/Users/wangjianjun/products/parser"
 FUZZY_DIR="$SCRIPT_DIR/fuzzy_scripts_720"
 PASS_DIR="$FUZZY_DIR/pass"
-INTERPRETER="$SCRIPT_DIR/zig-out/bin/php-interpreter"
+INTERPRETER="$SCRIPT_DIR/zig-out/bin/php-aot"
 TEMP_DIR="/tmp/aot_regression_$$"
 REPORT_FILE="$FUZZY_DIR/regression_report.md"
 FAILURES_TSV="$FUZZY_DIR/regression_failures.tsv"
@@ -51,7 +51,7 @@ run_test() {
 
     # AOT compile
     local compile_output compile_exit
-    compile_output=$(perl -e 'alarm 120; exec @ARGV' "$INTERPRETER" --compile --output="$aot_binary" "$script_path" 2>&1)
+    compile_output=$(perl -e 'alarm 120; exec @ARGV' "$INTERPRETER" --output="$aot_binary" "$script_path" 2>&1)
     compile_exit=$?
     if [ $compile_exit -ne 0 ]; then
         local err_summary

@@ -23,7 +23,7 @@
 
 ## 1. 复现方法与量测口径
 
-**环境**：`Darwin 24.6.0 arm64`（Apple Silicon），`/opt/homebrew/bin/php` = **PHP 8.5.8 (cli) NTS**，`opcache.enable_cli=0`、`opcache.jit=disable`（即 PHP 跑**纯解释器**，与语料真值口径一致）。AOT 侧 = 仓库根目录 `./zig-out/bin/php-interpreter --compile --no-debug-info`（`--no-debug-info` 为语料回归同款开关）。
+**环境**：`Darwin 24.6.0 arm64`（Apple Silicon），`/opt/homebrew/bin/php` = **PHP 8.5.8 (cli) NTS**，`opcache.enable_cli=0`、`opcache.jit=disable`（即 PHP 跑**纯解释器**，与语料真值口径一致）。AOT 侧 = 仓库根目录 `./zig-out/bin/php-aot --no-debug-info`（`--no-debug-info` 为语料回归同款开关）。
 
 **计时**：`/usr/bin/time -p <cmd>` 取 `real`，逐脚本 3 轮；首轮普遍偏高 0.05～0.4s（冷 FS/page cache），**结论一律取后两轮的一致值**。PHP 进程启动成本实测 `php -r 'echo 1;'` ≈ `real 0.06`（`user 0.04`），做差时须扣掉。
 
@@ -172,12 +172,12 @@ A 批（四处臂尾 `.br` 的窄循环头派发）落地并重建二进制后�
 ## 5. 复跑路径
 
 ```bash
-cd /Users/wangjianjun/products/parser            # --compile 必须在仓库根（copyRuntimeLib 按 cwd 解析）
+cd /Users/wangjianjun/products/parser            # 必须在仓库根（copyRuntimeLib 按 cwd 解析）
 # 默认档（= release_small，因生成码 < 200KB）
-timeout 300 ./zig-out/bin/php-interpreter --compile --no-debug-info --output=/tmp/aot_b /tmp/bench_num_tmp.php
+timeout 300 ./zig-out/bin/php-aot --no-debug-info --output=/tmp/aot_b /tmp/bench_num_tmp.php
 timeout 30 /tmp/aot_b > /dev/null
 # 对照档
-timeout 300 ./zig-out/bin/php-interpreter --compile --no-debug-info --optimize=release-fast --output=/tmp/aot_bf /tmp/bench_num_tmp.php
+timeout 300 ./zig-out/bin/php-aot --no-debug-info --optimize=release-fast --output=/tmp/aot_bf /tmp/bench_num_tmp.php
 timeout 30 /tmp/aot_bf > /dev/null
 # 真值
 timeout 30 /opt/homebrew/bin/php /tmp/bench_num_tmp.php

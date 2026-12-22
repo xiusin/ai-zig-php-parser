@@ -46,7 +46,7 @@ foreach ($a3 as $key => &$ref) {               // 持引用迭代
 ```bash
 cd /Users/wangjianjun/products/parser
 timeout 10 /opt/homebrew/bin/php fuzzy_scripts_720/tmp/ref003_crash_min_tmp.php
-timeout 300 ./zig-out/bin/php-interpreter --compile --no-debug-info \
+timeout 300 ./zig-out/bin/php-aot --no-debug-info \
   --output=/tmp/aot_compile_ref003_crash_min_tmp fuzzy_scripts_720/tmp/ref003_crash_min_tmp.php
 timeout 10 /tmp/aot_compile_ref003_crash_min_tmp; echo "rc=$?"   # 139
 ```

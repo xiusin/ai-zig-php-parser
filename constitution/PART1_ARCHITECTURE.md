@@ -71,71 +71,18 @@
 │ └─────────────────────────────────────┘ │
 │           ↓                              │
 │ ┌─────────────────────────────────────┐ │
-│ │ 执行模式选择                         │ │
-│ │ ├─ Interpreter (解释器)              │ │
-│ │ ├─ JIT (即时编译)                    │ │
-│ │ └─ AOT (提前编译)                    │ │
+│ │ 执行模式: AOT (提前编译)             │ │
 │ └─────────────────────────────────────┘ │
 └─────────────────────────────────────────┘
     ↓
-机器码 / 字节码 (Machine Code / Bytecode)
+机器码 (Native Machine Code)
 ```
 
 ### 1.2 执行模式架构
 
-#### 1.2.1 解释器模式 (Interpreter Mode)
+#### 1.2.1 AOT模式 (Ahead-Of-Time Compilation)
 
-**特点**:
-- 启动快速（无编译开销）
-- 内存占用小
-- 适合短脚本和开发调试
-
-**架构**:
-```
-AST → Bytecode → Stack-based VM → 执行
-```
-
-**性能目标**:
-- 函数调用: < 50ns
-- 对象创建: < 200ns
-- 数组操作: < 10ns/元素
-- 字符串操作: < 5ns/字符
-
-**关键技术**:
-- 寄存器字节码（Register-based Bytecode）
-- 直接线程解释（Direct Threaded Interpretation）
-- 内联缓存（Inline Caching）
-- 快速路径优化（Fast Path Optimization）
-
-#### 1.2.2 JIT模式 (Just-In-Time Compilation)
-
-**特点**:
-- 运行时编译热点代码
-- 平衡编译时间和执行速度
-- 适合长时间运行的应用
-
-**架构**:
-```
-Bytecode → Hotspot Detection → JIT Compilation → Native Code → 执行
-```
-
-**性能目标**:
-- 热点检测: < 100次调用
-- 编译时间: < 10ms/函数
-- 执行速度: AOT的80-90%
-- 内存占用: < 200MB
-
-**关键技术**:
-- 分层编译（Tiered Compilation）
-  - Tier 0: 解释执行
-  - Tier 1: 快速JIT（无优化）
-  - Tier 2: 优化JIT（全优化）
-- 栈上替换（On-Stack Replacement, OSR）
-- 去优化（Deoptimization）
-- 类型反馈（Type Feedback）
-- 推测优化（Speculative Optimization）
-
-#### 1.2.3 AOT模式 (Ahead-Of-Time Compilation)
+本项目仅保留 AOT 编译模式，已移除解释器/字节码/JIT 等所有非 AOT 模式。
 
 **特点**:
 - 编译时生成本地代码
@@ -743,7 +690,7 @@ AOT 编译器在编译期将数组字面量分配到栈/堆上的具名临时变
 
 **维护约束**：
 
-1. 此增强特性是 AOT 模式独有的语法放宽，**不得**在解释器/字节码/JIT 模式中强制模拟
+1. 此增强特性是 AOT 模式独有的语法放宽
 2. 当 `array_walk` 首参数为字面量时，回调中对 `$value` 的引用修改**不会**传播到原字面量（因字面量是临时对象），此行为与 PHP 解释器语义一致——PHP 解释器根本不允许此场景，AOT 允许但引用写回作用于临时副本
 3. 所有 `array_walk` 相关的回归测试必须覆盖字面量参数场景
 
@@ -872,7 +819,7 @@ grep -rl "@enhancement" src/
 - AOT 尚未支持但 PHP 已支持的特性（那是 AOT 的缺陷，不是增强）
 - AOT 和 PHP 行为一致的特性（那是兼容性，不是超越）
 - AOT 因 bug 导致的错误行为（那是 bug，不是增强）
-- 解释器/JIT 模式的差异（除非差异使 AOT 在语义上更强）
+- 解释器/JIT 等已移除模式的差异（本项目仅保留 AOT 模式）
 
 ## 4. AOT 已知限制与测试容差标准
 

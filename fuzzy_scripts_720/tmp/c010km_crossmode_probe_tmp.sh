@@ -2,11 +2,11 @@
 # 一次性跨模式探针（登记于 `fuzzy_scripts_720/tmp/`，与永久侧门同址；探针 .php 与编译产物写在 mktemp 目录并随 trap 删除）：
 # 门 K 面孔 B（分号臂假拒绝）与面孔 C（default 臂位次）
 # 在 tree / bytecode / AOT 三模式下的实测结局 ⇒ 判定修复面是否必须跨模式（宪法 §五/§六 问询前置）。
-# 纪律：仓库根执行（--compile 越界 cwd 报 FileNotFound）；全命令带 timeout；产物名 aot_compile_*；
+# 纪律：仓库根执行（越界 cwd 报 FileNotFound）；全命令带 timeout；产物名 aot_compile_*；
 #       编译失败判据取「产物可执行」不取 rc（规则 21）；零 src/ 改动；零语料 .php 删除。
 set -u
 cd /Users/wangjianjun/products/parser || exit 1
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP="/opt/homebrew/bin/php"
 T=$(mktemp -d /tmp/c010km.XXXXXX)
 trap 'rm -rf "$T"' EXIT
@@ -39,7 +39,7 @@ while IFS='|' read -r sid body; do
   timeout 10 "$BIN" --mode=bytecode "$SRC" >"$T/$sid.bc.out" 2>&1; brc=$?
   printf '%s|bytecode|%s|%s\n' "$sid" "$brc" "$(norm <"$T/$sid.bc.out" | tr '\n' '~')"
 
-  timeout 120 "$BIN" --compile --no-debug-info --output="$T/aot_compile_c010km_${sid}_tmp" "$SRC" >"$T/$sid.clog" 2>&1
+  timeout 120 "$BIN" --no-debug-info --output="$T/aot_compile_c010km_${sid}_tmp" "$SRC" >"$T/$sid.clog" 2>&1
   if [ ! -x "$T/aot_compile_c010km_${sid}_tmp" ]; then
     printf '%s|aot|NA|compile_fail %s\n' "$sid" "$(sed -E -e 's/^Error: //' -e 's/ on line [0-9]+$/ on line LINE/' "$T/$sid.clog" | tr '\n' '~')"
   else

@@ -4,10 +4,10 @@
 
 set -e
 
-SCRIPT_DIR="/Users/tuoke/Desktop/ai-zig-php-parser/zig-php-parser"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 FUZZY_DIR="$SCRIPT_DIR/fuzzy_scripts"
 PASS_DIR="$FUZZY_DIR/pass"
-INTERPRETER="$SCRIPT_DIR/zig-out/bin/php-interpreter"
+INTERPRETER="$SCRIPT_DIR/zig-out/bin/php-aot"
 REPORT_FILE="$SCRIPT_DIR/aot_test_report.md"
 TEMP_DIR="/tmp/aot_test_$$"
 
@@ -85,7 +85,7 @@ run_test() {
     
     # Step 2: AOT编译
     local compile_output
-    compile_output=$(timeout 30 "$INTERPRETER" --compile --output="$aot_binary" "$script" 2>&1) || {
+    compile_output=$(timeout 30 "$INTERPRETER" --output="$aot_binary" "$script" 2>&1) || {
         # 编译失败，检查是否PHP也有致命错误
         if echo "$php_output" | grep -qi "fatal\|error\|parse"; then
             # PHP也报错，认为一致（编译期错误应该在编译器报错）

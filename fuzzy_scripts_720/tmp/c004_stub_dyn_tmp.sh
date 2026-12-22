@@ -2,7 +2,7 @@
 # AOT-REF-004 §7.5：动态入口 → 含引用形参的类方法（方法表桩路径）触发面实测。零源码改动、只读生成码。
 # 五形 × {PHP 真值, AOT ReleaseSmall 默认档, AOT -ODebug 崩点}，一次编译 + 5×2 运行 + 1 次 Debug 重建。
 cd /Users/wangjianjun/products/parser || exit 1
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP="/opt/homebrew/bin/php"
 PROBE="fuzzy_scripts_720/tmp/t004_stub_dynentry_tmp.php"
 OUT="fuzzy_scripts_720/tmp/c004_stub_dyn_tmp.tsv"
@@ -20,7 +20,7 @@ start=$(date +%s)
 } > "$OUT"
 
 t0=$(date +%s)
-ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --compile --no-debug-info --output="$PRODUCT" "$PROBE" 2>"$ERR" >/dev/null
+ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --no-debug-info --output="$PRODUCT" "$PROBE" 2>"$ERR" >/dev/null
 crc=$?
 tmpd=$(awk '/preserved/ {print $NF; exit}' "$ERR")
 echo "COMPILE rc=$crc elapsed=$(( $(date +%s) - t0 ))s tmpdir=$(basename "${tmpd:-none}")" >> "$OUT"

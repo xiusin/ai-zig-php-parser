@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """AOT-OPT-001 §5.6 只读 IR 结构分析器（无源码改动、无插桩）。
 
-输入：php-interpreter --compile --no-debug-info --no-link --emit-ir=<dump> 的 IR 文本
+输入：php-aot --no-debug-info --no-link --emit-ir=<dump> 的 IR 文本
 逻辑：按函数建 CFG（终止符边）→ DFS 找回边 → 回边导出「循环 = 头 + 能不经头到达源点的块」
       → pre-header = 头的唯一循环外前驱 → 扫描 pre-header 指令的寄存器操作数定义位置
 

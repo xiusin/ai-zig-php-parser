@@ -24,7 +24,7 @@ echo "argc=" . $argc . " n=" . (int)($argv[1] ?? -1) . " cnt=" . count($argv) . 
 
 ```
 cd /Users/wangjianjun/products/parser
-timeout 300 zig-out/bin/php-interpreter --compile --no-debug-info fuzzy_scripts_720/tmp/argv_support_probe_tmp.php
+timeout 300 zig-out/bin/php-aot --no-debug-info fuzzy_scripts_720/tmp/argv_support_probe_tmp.php
 timeout 10 fuzzy_scripts_720/tmp/aot_compile_argv_support_probe_tmp alpha 42 gamma
 /opt/homebrew/bin/php fuzzy_scripts_720/tmp/argv_support_probe_tmp.php alpha 42 gamma
 ```

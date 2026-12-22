@@ -153,7 +153,7 @@ if (false) {  // 禁用结构化控制流
 > ```bash
 > cd /Users/wangjianjun/products/parser
 > timeout 10 /opt/homebrew/bin/php fuzzy_scripts_720/tmp/c005_k_seq_if_for_tmp.php   # K x=c
-> timeout 300 ./zig-out/bin/php-interpreter --compile --no-debug-info \
+> timeout 300 ./zig-out/bin/php-aot --no-debug-info \
 >   --output=/tmp/aot_compile_c005_k_seq_if_for_tmp fuzzy_scripts_720/tmp/c005_k_seq_if_for_tmp.php
 > timeout 10 /tmp/aot_compile_c005_k_seq_if_for_tmp                                   # K x=c，RUN_RC=0
 > rm -f /tmp/aot_compile_c005_k_seq_if_for_tmp

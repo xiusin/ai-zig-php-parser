@@ -63,7 +63,7 @@ zig build-lib -dynamic my_extension.zig -o libmy_extension.so
 ### 3. 使用扩展
 
 ```bash
-./zig-out/bin/php-interpreter --extension=./libmy_extension.so script.php
+./zig-out/bin/php-aot --extension=./libmy_extension.so script.php
 ```
 
 ---
@@ -457,7 +457,7 @@ zig build-lib -dynamic my_extension.zig -o my_extension.dll
 
 ```bash
 # 加载并测试
-./zig-out/bin/php-interpreter --extension=./libmy_extension.so test.php
+./zig-out/bin/php-aot --extension=./libmy_extension.so test.php
 ```
 
 测试脚本 `test.php`：
@@ -557,7 +557,7 @@ fn myFunction(_: *anyopaque, args: []const ExtensionValue) anyerror!ExtensionVal
 zig build-lib -dynamic examples/extensions/sample_extension.zig -o libsample.so
 
 # 运行
-./zig-out/bin/php-interpreter --extension=./libsample.so script.php
+./zig-out/bin/php-aot --extension=./libsample.so script.php
 ```
 
 ### PHP/Go 模式使用

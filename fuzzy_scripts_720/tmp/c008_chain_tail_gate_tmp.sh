@@ -2,7 +2,7 @@
 # C008 臂尾 latch 门（永久门脚本）：无 else 的 if/elseif 链 + 臂尾 echo ⇒ 链后语句零发射
 #
 # 口径与坑（实测得出，勿改）：
-#   1) 编译命令必须与官方回归一致：`--compile --output=<产物>`，默认档（不带 --optimize），
+#   1) 编译命令必须与官方回归一致：`--output=<产物>`，默认档（不带 --optimize），
 #      产物名 `aot_compile_<源名>`（宪法 §三-8，防误删源文件）。
 #   2) 真值 = 系统 PHP（/opt/homebrew/bin/php），逐字节比较前先 norm()：
 #      去掉行尾空白、把 `in <file>:<line>` 类栈信息归一（宪法 §七-5）。
@@ -14,7 +14,7 @@ set -uo pipefail
 
 ROOT="/Users/wangjianjun/products/parser"
 TMP="$ROOT/fuzzy_scripts_720/tmp"
-INTERPRETER="$ROOT/zig-out/bin/php-interpreter"
+INTERPRETER="$ROOT/zig-out/bin/php-aot"
 PHP="/opt/homebrew/bin/php"
 T="/tmp/c008_gate_$$"
 mkdir -p "$T"
@@ -34,7 +34,7 @@ run_probe() {
     local name="$1"; shift
     local src="$TMP/${name}_tmp.php"
     local bin="$T/aot_compile_${name}_tmp"
-    if ! timeout 120 "$INTERPRETER" --compile --output="$bin" "$src" >"$T/$name.compile.log" 2>&1; then
+    if ! timeout 120 "$INTERPRETER" --output="$bin" "$src" >"$T/$name.compile.log" 2>&1; then
         echo "COMPILE_FAIL|$name|$(head -1 "$T/$name.compile.log")" >> "$OUT_TSV"
         cfail=$((cfail+1)); echo "  $name COMPILE_FAIL"; return
     fi
@@ -61,7 +61,7 @@ run_probe_noarg() {
     local name="$1"
     local src="$TMP/${name}_tmp.php"
     local bin="$T/aot_compile_${name}_tmp"
-    if ! timeout 120 "$INTERPRETER" --compile --output="$bin" "$src" >"$T/$name.compile.log" 2>&1; then
+    if ! timeout 120 "$INTERPRETER" --output="$bin" "$src" >"$T/$name.compile.log" 2>&1; then
         echo "COMPILE_FAIL|$name|$(head -1 "$T/$name.compile.log")" >> "$OUT_TSV"
         cfail=$((cfail+1)); echo "  $name COMPILE_FAIL"; return
     fi

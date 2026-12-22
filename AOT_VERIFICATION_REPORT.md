@@ -38,7 +38,7 @@ test_001_variables.php: error: executable generation failed: OutOfMemory
 ### 1.2 AOT IR 生成失败（6 个脚本）
 
 **影响**: test_009_functions_basic, test_030_variables_advanced, test_033_namespaces, test_048_dnf_types, test_049_type_system, test_052_complex_expressions
-**现象**: `--compile --no-link` 返回 `error: FileNotFound`
+**现象**: `--no-link` 返回 `error: FileNotFound`
 **根因**: AOT 编译器在解析阶段检测到不支持的语法，生成了仅输出错误信息的 stub main.zig，而非正确编译后的 IR。FileNotFound 是内部错误路径处理不当导致的误报。
 
 | 脚本 | AOT 检测到的编译错误 |
@@ -87,7 +87,7 @@ test_001_variables.php: error: executable generation failed: OutOfMemory
 **test_012_arrays_basic**: `var_export()` 调用时发生 integer overflow 导致 panic
 ```
 thread 617590 panic: integer overflow
-/opt/zig/lib/std/multi_array_list.zig:246:35: 0x12c97b2 in slice (php-interpreter)
+/opt/zig/lib/std/multi_array_list.zig:246:35: 0x12c97b2 in slice (php-aot)
 /root/products/zig-php-parser/src/runtime/stdlib.zig:4155:21: 0x12c8ef5 in varExportFn
 ```
 **根因**: `varExportFn` 内部调用 `exportValueDebug` 时触发 multi_array_list 容量溢出

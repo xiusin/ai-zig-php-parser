@@ -6,8 +6,8 @@
 #   纪律：仓库根执行；全命令带 timeout；产物名 aot_compile_*；KEEP_TEMP 目录抽取后即删。
 set -u
 cd "$(dirname "$0")/../.." || exit 1
-OLD=/tmp/c010_prefix_backup/php-interpreter.prefix
-NEW=zig-out/bin/php-interpreter
+OLD=/tmp/c010_prefix_backup/php-aot.prefix
+NEW=zig-out/bin/php-aot
 OUT=fuzzy_scripts_720/tmp/c010_shadow_main_md5_tmp.tsv
 : > "$OUT"
 T=$(mktemp -d /tmp/c010shadow.XXXXXX)
@@ -19,7 +19,7 @@ for f in fuzzy_scripts_720/pass/*.php; do
     bin="$OLD"
     [ "$side" = "new" ] && bin="$NEW"
     log="$T/${b}_${side}.log"
-    timeout 120 env ZIGPHP_AOT_KEEP_TEMP=1 "$bin" --compile --no-debug-info --output="$T/aot_compile_shadow_${b}_${side}" "$f" >"$log" 2>&1
+    timeout 120 env ZIGPHP_AOT_KEEP_TEMP=1 "$bin" --no-debug-info --output="$T/aot_compile_shadow_${b}_${side}" "$f" >"$log" 2>&1
     bin_path="$T/aot_compile_shadow_${b}_${side}"
     if [ -x "$bin_path" ]; then
       tdir=$(grep -o 'temp dir preserved: [^ ]*' "$log" | head -1 | sed 's/.*preserved: //')

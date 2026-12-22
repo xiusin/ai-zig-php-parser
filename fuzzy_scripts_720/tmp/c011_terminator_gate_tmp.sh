@@ -8,7 +8,7 @@
 #   值输出（A/D 等标记）逐字节比对。
 set -u
 cd "$(dirname "$0")/../.." || exit 1
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP="/opt/homebrew/bin/php"
 OUT="fuzzy_scripts_720/tmp/c011_terminator_tmp.tsv"
 T=$(mktemp -d /tmp/c010n.XXXXXX)
@@ -48,7 +48,7 @@ for s in n_case_colon n_case_semi n_default_colon n_default_semi n_alt_case_semi
   if [ -z "$ph" ]; then
     printf '%s\tBAD_PROBE_PHP_EMPTY\n' "$s" >>"$OUT"; bad_probe=$((bad_probe+1)); continue
   fi
-  timeout 120 "$BIN" --compile --no-debug-info --output="$T/aot_compile_${s}_tmp" "$f" >"$T/${s}.clog" 2>&1
+  timeout 120 "$BIN" --no-debug-info --output="$T/aot_compile_${s}_tmp" "$f" >"$T/${s}.clog" 2>&1
   if [ -x "$T/aot_compile_${s}_tmp" ]; then
     ao=$(timeout 10 "$T/aot_compile_${s}_tmp" 2>&1 | norm)
     if [ "$ph" = "$ao" ]; then cls="SAME"; else cls="DIFF"; fi

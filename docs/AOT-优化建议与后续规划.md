@@ -204,7 +204,7 @@ pub fn printStats(self: *Self) void {
 
 **添加命令行选项**:
 ```bash
-./php-interpreter --compile --stats script.php
+./php-aot --stats script.php
 ```
 
 **预期收益**: 可视化优化效果，帮助调试
@@ -478,13 +478,13 @@ tests/aot/
 ### 添加调试支持
 ```bash
 # 输出 IR
-./php-interpreter --compile --dump-ir script.php
+./php-aot --dump-ir script.php
 
 # 输出优化统计
-./php-interpreter --compile --stats script.php
+./php-aot --stats script.php
 
 # 输出生成的 Zig 代码
-./php-interpreter --compile --keep-build script.php
+./php-aot --keep-build script.php
 ```
 
 ## 📝 文档改进
@@ -563,13 +563,13 @@ tests/aot/
 ### 使用当前优化器
 ```bash
 # 编译（默认 debug）
-./php-interpreter --compile script.php
+./php-aot script.php
 
 # 使用 release-safe（推荐）
-./php-interpreter --compile --optimize=release-safe script.php
+./php-aot --optimize=release-safe script.php
 
 # 使用 release-fast（最大性能）
-./php-interpreter --compile --optimize=release-fast script.php
+./php-aot --optimize=release-fast script.php
 ```
 
 ### 添加性能测试
@@ -594,7 +594,7 @@ echo "Time: " . (($end - $start) * 1000) . " ms\n";
 EOF
 
 # 编译并运行
-./php-interpreter --compile --optimize=release-fast benchmarks/micro/loop.php
+./php-aot --optimize=release-fast benchmarks/micro/loop.php
 ./loop
 ```
 

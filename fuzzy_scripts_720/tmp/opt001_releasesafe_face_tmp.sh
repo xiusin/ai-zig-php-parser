@@ -20,8 +20,8 @@
 #   ⚠ optimizer.zig:6007 另有同名 LLVMPassConfig.releaseSafe()，与本 IR 管线无关，禁止误引。
 #
 # 臂：
-#   A = --compile --no-debug-info --optimize=release-safe
-#   B = --compile --no-debug-info --aot-enable-pass=inline --aot-inline-threshold=15
+#   A = --no-debug-info --optimize=release-safe
+#   B = --no-debug-info --aot-enable-pass=inline --aot-inline-threshold=15
 #                  --aot-enable-pass=licm  --aot-max-iterations=3      （默认档 + 4 枚可达字段）
 # 每脚本双判据（与 c007_releasefast_face_tmp.sh 同口径，便于与 #94 的 release-fast 读数直接相减）：
 #   (1) 生成码面：main.zig md5+行数 vs 冻结默认档基线 ⇒ GEN_SAME / GEN_DRIFT / NOROW / NOTEMP；
@@ -34,7 +34,7 @@ cd /Users/wangjianjun/products/parser || exit 1
 
 PASS_DIR="fuzzy_scripts_720/pass"
 BASELINE="fuzzy_scripts_720/baseline_main_zig_md5.tsv"
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP_BIN="/opt/homebrew/bin/php"
 WORK="/tmp/opt001_rs_work"
 TSV="fuzzy_scripts_720/tmp/opt001_releasesafe_face_tmp.tsv"
@@ -51,8 +51,8 @@ START_TS=$(date +%s)
   echo "compiler=$(md5 -q src/aot/compiler.zig)"
   echo "ir_generator=$(md5 -q src/aot/ir_generator.zig)"
   echo "native_linker=$(md5 -q src/aot/native_linker.zig)/$(wc -l < src/aot/native_linker.zig | tr -d ' ')"
-  echo "armA=--compile --no-debug-info --optimize=release-safe"
-  echo "armB=--compile --no-debug-info --aot-enable-pass=inline --aot-inline-threshold=15 --aot-enable-pass=licm --aot-max-iterations=3"
+  echo "armA=--no-debug-info --optimize=release-safe"
+  echo "armB=--no-debug-info --aot-enable-pass=inline --aot-inline-threshold=15 --aot-enable-pass=licm --aot-max-iterations=3"
   echo "header_cols=shape|arm|gen_vs_baseline|verdict|lines|md5|Oflag|detail"
 } > "$HDR"
 
@@ -88,10 +88,10 @@ run_arm() {
   local g_stat rs_md5 rs_lines oflag tdir
 
   if [ "$arm" = "A" ]; then
-    ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --compile --no-debug-info --optimize=release-safe \
+    ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --no-debug-info --optimize=release-safe \
       --output="$out_bin" "$f" >"$c_err" 2>&1
   else
-    ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --compile --no-debug-info \
+    ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --no-debug-info \
       --aot-enable-pass=inline --aot-inline-threshold=15 --aot-enable-pass=licm --aot-max-iterations=3 \
       --output="$out_bin" "$f" >"$c_err" 2>&1
   fi

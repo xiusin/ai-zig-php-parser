@@ -7,7 +7,7 @@
 set -u
 cd "$(dirname "$0")/../.." || exit 1
 PHP=/opt/homebrew/bin/php
-BIN="${AOT_BIN:-./zig-out/bin/php-interpreter}"
+BIN="${AOT_BIN:-./zig-out/bin/php-aot}"
 TMP=/tmp/c006_d_gate
 mkdir -p "$TMP"
 
@@ -21,7 +21,7 @@ differs=0
 for f in "${files[@]}"; do
   p="fuzzy_scripts_720/tmp/${f}.php"
   out="/tmp/aot_compile_${f}"
-  if ! timeout 600 "$BIN" --compile --optimize=release-fast --no-debug-info --output="$out" "$p" >"$TMP/${f}.build.log" 2>&1; then
+  if ! timeout 600 "$BIN" --optimize=release-fast --no-debug-info --output="$out" "$p" >"$TMP/${f}.build.log" 2>&1; then
     echo "FAIL_COMPILE|$f"
     differs=$((differs + 1))
     continue

@@ -12,7 +12,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 90
 PHP=/opt/homebrew/bin/php
-AOT="${AOT_BIN:-zig-out/bin/php-interpreter}"
+AOT="${AOT_BIN:-zig-out/bin/php-aot}"
 T="$(mktemp -d /tmp/c328res.XXXXXX)"
 trap 'rm -rf "$T"' EXIT
 OUT="${TSV_OUT:-fuzzy_scripts_720/tmp/c328_resource_refcount_tmp.tsv}"
@@ -109,7 +109,7 @@ START=$(date +%s); narms=0; same=0; diff=0; cfail=0
 verdict_leak() { # $1=臂名 $2=php脚本 $3=arg路径 判 Δ==0
   local a="$1" scr="$T/$2" argp="$3" lo1 lo2 la1 la2 rc1 rc2
   narms=$((narms+1))
-  timeout 120 "$AOT" --compile --output="$T/aot_compile_$a" "$scr" >"$T/$a.c.log" 2>&1
+  timeout 120 "$AOT" --output="$T/aot_compile_$a" "$scr" >"$T/$a.c.log" 2>&1
   if [ $? -ne 0 ] || [ ! -s "$T/aot_compile_$a" ]; then
     printf '%s\tCOMPILE_FAIL\t-\t%s\n' "$a" "$(grep -m1 'error:' "$T/$a.c.log" | cut -c1-160)" >>"$OUT"; cfail=$((cfail+1)); rm -f "$T/aot_compile_$a"; return
   fi
@@ -133,7 +133,7 @@ verdict_leak a4 a4.php "$T"
 
 # b1 行为臂：与 PHP 归一化逐字节比对
 narms=$((narms+1)); a=b1
-if timeout 120 "$AOT" --compile --output="$T/aot_compile_$a" "$T/$a.php" >"$T/$a.c.log" 2>&1 && [ -s "$T/aot_compile_$a" ]; then
+if timeout 120 "$AOT" --output="$T/aot_compile_$a" "$T/$a.php" >"$T/$a.c.log" 2>&1 && [ -s "$T/aot_compile_$a" ]; then
   timeout 20 "$PHP" -d display_errors=1 -d error_reporting=E_ALL "$T/$a.php" "$T" >"$T/$a.p.out" 2>"$T/$a.p.err"; prc=$?
   timeout 20 "$T/aot_compile_$a" "$T" >"$T/$a.a.out" 2>"$T/$a.a.err"; arc=$?
   norm <"$T/$a.p.out" >"$T/$a.p.outn"; norm <"$T/$a.a.out" >"$T/$a.a.outn"
@@ -152,7 +152,7 @@ fi
 
 # s1 敏感度臂：必须看见泄漏（Δ>0），否则量具失效 ⇒ 红
 narms=$((narms+1)); a=s1
-if timeout 120 "$AOT" --compile --output="$T/aot_compile_$a" "$T/$a.php" >"$T/$a.c.log" 2>&1 && [ -s "$T/aot_compile_$a" ]; then
+if timeout 120 "$AOT" --output="$T/aot_compile_$a" "$T/$a.php" >"$T/$a.c.log" 2>&1 && [ -s "$T/aot_compile_$a" ]; then
   ZIGPHP_ALLOC_STATS=1 timeout 60 "$T/aot_compile_$a" 1000 "$T" >"$T/$a.1.out" 2>"$T/$a.1.err"; rc1=$?
   ZIGPHP_ALLOC_STATS=1 timeout 60 "$T/aot_compile_$a" 3000 "$T" >"$T/$a.2.out" 2>"$T/$a.2.err"; rc2=$?
   lo1=$(sfield "$T/$a.1.err" live_bytes); lo2=$(sfield "$T/$a.2.err" live_bytes)

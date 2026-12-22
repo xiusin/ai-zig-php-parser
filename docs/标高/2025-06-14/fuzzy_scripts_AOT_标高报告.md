@@ -3,7 +3,7 @@
 **日期**: 2025-06-14  
 **环境**: Zig 0.17.0-dev.813+2153f8143, Linux x86_64, 3.6GB RAM + 8.2GB Swap  
 **测试范围**: fuzzy_scripts/ 下 25 个 PHP 测试脚本  
-**测试命令**: `php-interpreter --compile <file.php>`  
+**测试命令**: `php-aot <file.php>`  
 
 ---
 

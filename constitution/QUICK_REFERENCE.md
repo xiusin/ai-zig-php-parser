@@ -8,11 +8,6 @@
 
 | 模式 | 指标 | 目标 |
 |------|------|------|
-| **解释器** | 函数调用 | < 50ns |
-| | 对象创建 | < 200ns |
-| | 数组操作 | < 10ns/元素 |
-| **JIT** | 编译时间 | < 10ms/函数 |
-| | 执行速度 | AOT的80-90% |
 | **AOT** | 编译速度 | < 5s/1000行 |
 | | 执行速度 | C的90-95% |
 | **GC** | Minor停顿 | < 1ms |
@@ -142,7 +137,7 @@ zig fmt src/
 ### 安全检查
 ```bash
 # 内存泄漏检查
-valgrind --leak-check=full ./zig-out/bin/php-interpreter test.php
+valgrind --leak-check=full ./zig-out/bin/php-aot test.php
 
 # AddressSanitizer
 zig build -Doptimize=Debug -fsanitize=address
@@ -154,11 +149,11 @@ zig build -Doptimize=Debug -fsanitize=thread
 ### 性能分析
 ```bash
 # CPU性能分析
-perf record -g ./zig-out/bin/php-interpreter test.php
+perf record -g ./zig-out/bin/php-aot test.php
 perf report
 
 # 缓存分析
-perf stat -e cache-references,cache-misses ./zig-out/bin/php-interpreter test.php
+perf stat -e cache-references,cache-misses ./zig-out/bin/php-aot test.php
 ```
 
 ---
@@ -243,7 +238,7 @@ if (builtin.mode == .Debug) {
 ### GDB调试
 ```bash
 zig build -Doptimize=Debug
-gdb ./zig-out/bin/php-interpreter
+gdb ./zig-out/bin/php-aot
 ```
 
 ---

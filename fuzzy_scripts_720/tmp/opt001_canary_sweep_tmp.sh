@@ -24,7 +24,7 @@
 # 铁律：禁止删除任何 .php 源；aot_compile_* 产物与临时目录收尾清空。
 cd /Users/wangjianjun/products/parser || exit 1
 
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PASS_DIR="fuzzy_scripts_720/pass"
 WORK="/tmp/opt001_canary_work"
 TSV="fuzzy_scripts_720/tmp/opt001_canary_sweep_tmp.tsv"
@@ -42,7 +42,7 @@ canary() {
 }
 
 > "$TSV"
-echo "# opt001 canary sweep $(date '+%Y-%m-%d %H:%M:%S') bin=$(md5 -q "$BIN") optimizer=$(md5 -q src/aot/optimizer.zig) flags=--compile --no-debug-info --no-link" >> "$TSV"
+echo "# opt001 canary sweep $(date '+%Y-%m-%d %H:%M:%S') bin=$(md5 -q "$BIN") optimizer=$(md5 -q src/aot/optimizer.zig) flags=--no-debug-info --no-link" >> "$TSV"
 
 names=$(awk -F'|' '$3=="DIFF" || $3=="RUNTIME_FAIL" {print $1}' fuzzy_scripts_720/tmp/c007_rf_face_tmp.tsv)
 
@@ -55,7 +55,7 @@ for n in $names; do
   for arm in $ARMS; do
     fl=""
     [ "$arm" = "licm" ] && fl="--aot-enable-pass=licm"
-    ZIGPHP_AOT_KEEP_TEMP=0 timeout 300 "$BIN" --compile --no-debug-info --no-link $fl \
+    ZIGPHP_AOT_KEEP_TEMP=0 timeout 300 "$BIN" --no-debug-info --no-link $fl \
       --output="$WORK/aot_compile_${n}_${arm}" \
       --emit-ir="$WORK/ir_${arm}.txt" --dump-zig-path="$WORK/zig_${arm}.txt" \
       "$src" >"$WORK/${arm}.cerr" 2>&1 || { ok=0; }

@@ -127,7 +127,7 @@ harness（**永久，勿删**）：`fuzzy_scripts_720/tmp/c007_releasefast_face_
 
 | 臂 | 旗标 | 编译失败 | 生成码漂移（vs 冻结默认档基线） | 输出等值 | 静默错值 DIFF | 运行失败 | SKIP |
 |---|---|---|---|---|---|---|---|
-| **A 抬档** | `--compile --no-debug-info --optimize=release-fast` | **0** | **67/67**（`gen_same=0`） | 48 | **17** | **2**（`f152` exit=139 SIGSEGV、`f160` exit=255 抛错） | 1（`f004`，PHP 真值侧非 0 退出） |
+| **A 抬档** | `--no-debug-info --optimize=release-fast` | **0** | **67/67**（`gen_same=0`） | 48 | **17** | **2**（`f152` exit=139 SIGSEGV、`f160` exit=255 抛错） | 1（`f004`，PHP 真值侧非 0 退出） |
 | **B 对照** | 默认档，仅 A 臂的 19 枚红形 | 0 | — | **19/19** | 0 | 0 | — |
 | **C 内联单变量** | 默认档 + `--aot-enable-pass=inline --aot-inline-threshold=50` | 0 | **1/67**（仅 `f152`） | 66 | 0 | 1（`f152`） | 1 |
 | **D 门限敏感性** | 默认档 + `--aot-enable-pass=inline`（threshold 仍为 releaseSmall 的 5） | 0 | **0**（`f152` main.zig md5 `f4c41d87a3bfbb78c7ff42fff27c3d66`／46376 行 **== 冻结基线**） | `f152` 等值 | 0 | 0 | — |
@@ -329,16 +329,16 @@ PERF-001 的 P0 决策项之一（该工单 §8 表）是「把默认 `optimize_
 # 环境：仓库根目录，二进制为当前工作区代次构建物
 P=fuzzy_scripts_720/tmp
 # 形 A：按引用形参 ⇒ release-fast 编译失败、默认档等值
-timeout 600 ./zig-out/bin/php-interpreter --compile --no-debug-info --optimize=release-fast \
+timeout 600 ./zig-out/bin/php-aot --no-debug-info --optimize=release-fast \
   --output=/tmp/aot_compile_t007_inline_refparam_tmp $P/t007_inline_refparam_tmp.php   # 期望 rc=1 + 上述 error
 timeout 10 /opt/homebrew/bin/php $P/t007_inline_refparam_tmp.php                        # A count=3 last=9
 # 形 B：按值形参 ⇒ release-fast 输出 B1=0 B2=0（错），默认档正确
-timeout 600 ./zig-out/bin/php-interpreter --compile --no-debug-info --optimize=release-fast \
+timeout 600 ./zig-out/bin/php-aot --no-debug-info --optimize=release-fast \
   --output=/tmp/aot_compile_t007_inline_byval_tmp $P/t007_inline_byval_tmp.php
 timeout 10 /tmp/aot_compile_t007_inline_byval_tmp                                       # 现状 B1=0 / B2=0
 timeout 10 /opt/homebrew/bin/php $P/t007_inline_byval_tmp.php                           # 真值 B1=5 / B2=30
 # 形 C：多块 callee ⇒ release-fast 输出空
-timeout 600 ./zig-out/bin/php-interpreter --compile --no-debug-info --optimize=release-fast \
+timeout 600 ./zig-out/bin/php-aot --no-debug-info --optimize=release-fast \
   --output=/tmp/aot_compile_t007_inline_multiblock_tmp $P/t007_inline_multiblock_tmp.php
 timeout 10 /tmp/aot_compile_t007_inline_multiblock_tmp                                  # 现状 D=（空）
 # 产物清理（禁止删 .php 源）
@@ -365,13 +365,13 @@ bash fuzzy_scripts_720/tmp/c007_inline_only_face_tmp.sh
 
 # C 臂灵敏度标定（三形必须复现，否则该臂零面读数无意义）
 for s in refparam byval multiblock; do
-  timeout 600 ./zig-out/bin/php-interpreter --compile --no-debug-info \
+  timeout 600 ./zig-out/bin/php-aot --no-debug-info \
     --aot-enable-pass=inline --aot-inline-threshold=50 \
     --output=/tmp/aot_compile_t007_inline_${s}_tmp fuzzy_scripts_720/tmp/t007_inline_${s}_tmp.php
 done   # 期望：refparam rc=1（expected type '*runtime_lib.Value'）、byval 输出 B1=0/B2=0、multiblock 输出 D= 空
 
 # D 臂：门限敏感性（threshold 保持 releaseSmall 的 5 ⇒ f152 生成码须回到冻结基线）
-ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 ./zig-out/bin/php-interpreter --compile --no-debug-info \
+ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 ./zig-out/bin/php-aot --no-debug-info \
   --aot-enable-pass=inline --output=/tmp/aot_compile_f152_t5 fuzzy_scripts_720/pass/f152_closure_arrow_higher_order.php
 # 期望 main.zig = 46376 行 / md5 f4c41d87a3bfbb78c7ff42fff27c3d66（= baseline_main_zig_md5.tsv 行）
 # 产物清理（禁止删 .php 源与 harness）
@@ -399,7 +399,7 @@ bash fuzzy_scripts_720/tmp/c007_f152_thresh_bisect_tmp.sh "0 31 32 33 34"
 # 「新放进来了谁」——零插桩双臂生成码 diff（读 main.zig，不碰源码）
 mkdir -p /tmp/c007_probe_work
 for t in 34 35; do
-  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 ./zig-out/bin/php-interpreter --compile --no-debug-info \
+  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 ./zig-out/bin/php-aot --no-debug-info \
     --aot-enable-pass=inline --aot-inline-threshold=$t \
     --output=/tmp/c007_probe_work/aot_compile_f152_t$t $SRC 2> /tmp/c007_probe_work/t$t.cerr
 done
@@ -513,7 +513,7 @@ CODEGEN-012 侧在归因 F-93（"单形参用户函数在特定文件形制下�
 
 另两条只有这次才拿到的事实：
 - **档位表**（`optimizer.zig` 的 `PassConfig`）：`debug`(:133) 与 `releaseSmall`(:209，注释 Inlining increases size) 的 `function_inlining=false`；`releaseSafe`(:154) 阈值 15、`releaseFast`(:182) 阈值 50 ⇒ **只有 safe/fast 两档踩得到**。
-  - ★**该句后半「门与主回归正是 `--optimize=release-fast`」是错的，2026-10-19 实测自我更正**：主回归与影子门都**不带 `--optimize`** ⇒ 走 `CompileOptions` 的默认值 `.release_small`（`src/main.zig:214` 只填 `input_file`、`compiler.zig:140` 默认 `.release_small` → `optimizer.zig:60-67 getPassConfig` 的 `.size` → `:209 function_inlining=false`）。实测锚点＝`fuzzy_scripts_720/run_regression.sh:54`（`--compile --output=`，无 `--optimize`）与 `fuzzy_scripts_720/tmp/c010_shadow_main_md5_tmp.sh:22`（`--compile --no-debug-info`，无 `--optimize`）。⇒ **冻结基线 68 语料的内联面＝0**（与本单 §3.4 一致，本节当时把 §3.4 的结论自己否证掉了）。只有 **INL 门自己**显式带 `--optimize=release-small/release-fast` 两档跑臂，所以「链全绿、门 4 枚红」不矛盾——红面在 opt-in 档，不在语料。
+  - ★**该句后半「门与主回归正是 `--optimize=release-fast`」是错的，2026-10-19 实测自我更正**：主回归与影子门都**不带 `--optimize`** ⇒ 走 `CompileOptions` 的默认值 `.release_small`（`src/main.zig:214` 只填 `input_file`、`compiler.zig:140` 默认 `.release_small` → `optimizer.zig:60-67 getPassConfig` 的 `.size` → `:209 function_inlining=false`）。实测锚点＝`fuzzy_scripts_720/run_regression.sh:54`（`--output=`，无 `--optimize`）与 `fuzzy_scripts_720/tmp/c010_shadow_main_md5_tmp.sh:22`（`--no-debug-info`，无 `--optimize`）。⇒ **冻结基线 68 语料的内联面＝0**（与本单 §3.4 一致，本节当时把 §3.4 的结论自己否证掉了）。只有 **INL 门自己**显式带 `--optimize=release-small/release-fast` 两档跑臂，所以「链全绿、门 4 枚红」不矛盾——红面在 opt-in 档，不在语料。
   - **判据改写（原"census 先行"作废）**：由上述默认档事实直接**证明**修内联器是发射中性的 ⇒ 影子判据从「漂移集需普查预注册」收紧为 **`changed_rows=0` 且 `col_identical=yes` 的硬反向判据**（非 0＝越界碰到了非 `function_inlining` 门控路径）。语料暴露面**不必重测**：§3.5 C/D 臂已用「默认档 + `--aot-enable-pass=inline[ --aot-inline-threshold=50]`」单变量量过（C 臂 1/67 红＝`f152`，D 臂 threshold=5 全语料零内联），比原计划的双档 × 68 重编更省且更干净。
 - **`i < args.len` 的静默跳过**：实参少于形参时（默认值形制）映射直接缺一块，且不阻止内联 ⇒ `d($a,$b="DEF")` 只传 1 个时会读到外层帧的第 2 个入参。
 

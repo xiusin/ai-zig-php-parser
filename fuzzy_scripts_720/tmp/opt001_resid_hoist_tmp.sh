@@ -47,7 +47,7 @@
 # 铁律：禁止删除任何 .php 源；产物名一律 aot_compile_*；每臂 IR 用完即删。
 cd /Users/wangjianjun/products/parser || exit 1
 
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PASS_DIR="fuzzy_scripts_720/pass"
 WORK="/tmp/opt001_resid_work"
 TSV="fuzzy_scripts_720/tmp/opt001_resid_hoist_tmp.tsv"
@@ -59,7 +59,7 @@ SHAPES="f117_search_engine_inverted_tfidf_bm25 f161_json_xml_csv_parsing f051_va
 rm -rf "$WORK"; mkdir -p "$WORK"
 > "$TSV"
 > "$EV"
-echo "# opt001 §5.6 residual-shape mechanism sweep $(date '+%Y-%m-%d %H:%M:%S') bin=$(md5 -q "$BIN") optimizer=$(md5 -q src/aot/optimizer.zig) flags=--compile --no-debug-info --no-link --emit-ir" >> "$TSV"
+echo "# opt001 §5.6 residual-shape mechanism sweep $(date '+%Y-%m-%d %H:%M:%S') bin=$(md5 -q "$BIN") optimizer=$(md5 -q src/aot/optimizer.zig) flags=--no-debug-info --no-link --emit-ir" >> "$TSV"
 
 for n in $SHAPES; do
   src="$PASS_DIR/$n.php"
@@ -75,7 +75,7 @@ for n in $SHAPES; do
       li5)    fl="--aot-enable-pass=licm --aot-max-iterations=5" ;;
       li5nc)  fl="--aot-enable-pass=licm --aot-max-iterations=5 --aot-disable-pass=cfg-cleanup" ;;
     esac
-    ZIGPHP_AOT_KEEP_TEMP=0 timeout 300 $BIN --compile --no-debug-info --no-link $fl \
+    ZIGPHP_AOT_KEEP_TEMP=0 timeout 300 $BIN --no-debug-info --no-link $fl \
       --output="$WORK/aot_compile_${n}_${arm}" \
       --emit-ir="$WORK/ir_${n}_${arm}.txt" \
       --dump-zig-path="$WORK/zig_${n}_${arm}.txt" \

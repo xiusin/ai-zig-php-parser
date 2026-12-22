@@ -18,7 +18,7 @@
 # 铁律：禁止删除任何 .php 源；编译产物一律 aot_compile_* 命名并即时删除；全部命令带 timeout。
 cd /Users/wangjianjun/products/parser || exit 1
 
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP_BIN="/opt/homebrew/bin/php"
 SRC_DIR="fuzzy_scripts_720/pass"
 TMP_DIR="fuzzy_scripts_720/tmp"
@@ -55,7 +55,7 @@ run_arm() {
   # $1=shape $2=arm $3=extra-flags
   local name="$1" arm="$2" flags="$3"
   local f="$SRC_DIR/$name.php" out="$WORK/aot_compile_${name}_${arm}" cerr="$WORK/${name}_${arm}.cerr"
-  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 $BIN --compile --no-debug-info $flags --output="$out" "$f" >"$cerr" 2>&1
+  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 $BIN --no-debug-info $flags --output="$out" "$f" >"$cerr" 2>&1
   local c_rc=$?
   local tdir gen="NOTEMP"
   tdir=$(awk '/preserved/ {print $NF; exit}' "$cerr")

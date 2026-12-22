@@ -5,7 +5,7 @@
 #   模板换回期间禁止任何其他 AOT 批次；结束必还原并用 md5 + git status 双重校验。
 cd /Users/wangjianjun/products/parser || exit 1
 TPL=src/aot/runtime_lib_template.zig
-BIN=./zig-out/bin/php-interpreter
+BIN=./zig-out/bin/php-aot
 PHP=/opt/homebrew/bin/php
 BACKUP=/tmp/rt_post_backup_$$.zig
 PRE=/tmp/rt_pre_$$.zig
@@ -36,7 +36,7 @@ run_set() {
   for p in $PROBES; do
     name=$(basename "$p" .php)
     out=/tmp/aot_compile_${tag}_${name}
-    timeout 300 "$BIN" --compile --no-debug-info --output="$out" "$p" 2>/tmp/aotc_${tag}_${name}.err >/dev/null
+    timeout 300 "$BIN" --no-debug-info --output="$out" "$p" 2>/tmp/aotc_${tag}_${name}.err >/dev/null
     rc_c=$?
     if [ $rc_c -ne 0 ]; then
       echo "${tag}|COMPILE_FAIL|${name}|rc=${rc_c}"

@@ -41,7 +41,7 @@ E 段 object vs int ⇒ Notice 后按 **1**、vs float ⇒ 同句式 `to float` 
 新登记 F-62b／F-62d／F-62e／F-65／F-61c 扩，性能成本（26 个内置／33 处形参校验各加一次）**本批未测** ⇒ 留字不报估算值。
 ★R-171（**F-55 落地＝算术结果的 int／float 分叉按 PHP「字面语法」收口**，§45）：实测钉死规则——结果类型由**字面语法**而非「数值是否为整」决定：`'5'+1`=int 6 但 `'5.0'+1`=**double 6.0**；`6/2`=int 3、`5/2`=double 2.5、`'6'/2`=int 3、`5/2.5`=double 2.0；`'5abc' + 2`=**int 7**（配非数字串 Warning）、`'5e2'+1`=double、`'0x10'+1`=int 1、越界串⇒float。★同时实测到**两套口径不能合并**：二元算术看**数字前缀**（尾随垃圾/首尾空白都容忍并打 Warning），而内置形参是**严格 `is_numeric`**（`abs('5abc')`、`abs('0x10')` 在 PHP 直接 TypeError）⇒ 新增 `tryAsIntLoose`、**保留** `tryAsInt` 给 abs，两者并存。四处缺口逐一坐实：R1 `php_pow`/`php_abs`/`php_div` 根本没用整数字面量判据（⇒ `'6'/2`、`'5'**2`、`abs('5')` 全落 float）；R2 `tryAsInt` 判据偏窄＝**门 OPS 唯一残红 g4 的真身**；R3 `abs(PHP_INT_MIN)` 在 i64 上 `-i` **回绕** ⇒ AOT 返回 `integer -9223372036854775808`（值与符号皆错，PHP 是 float）；R4 附带揪出 `php_pow` 整条**漏发** `A non-numeric value encountered`（值对警告缺，NST n15）。★`php_pow` 改 int 路径时**必须改用判据解析出的值**——旧写法对字符串寄存器调 `asInt()` 会被 NaN-boxing 兜底读成 0。门 NST（新建 32 臂，`a728ed98…`）：修前 `same=14 diff=18` ⇒ 落地后 **`same=30 diff=2`**，残红恰是两枚**已登记的交叉面**（n9＝F-62、n31＝F-63 记法，类型本身已修对 ⇒ 我为此另加只报 `gettype` 的 n32 作真验收臂）。★**改档达成：门 OPS 自本批起 `same=26 diff=0`＝零注册红**，是本工单第一道完全全绿的操作数门；BLT 同步 `11/17 → 13/15`。28 腿链 6805 s 全 rc=0：OBJ/ABS/MSR/F45FACE/PD/S/AC/AB/CENSUS/U/B/ZCENSUS 与 R-170 **逐字等值**（守卫未被改宽），主回归 Pass 67/Skip 1 零回归，影子 **`changed_rows=0`**＝连续第三个发射中性的纯模板轮。；★R-170（**F-59 的漏网面＝`pow()` 与 `**` 是两条实现**，§44）：R-169 我写过「`pow($o,2)` 与 PHP 逐字节同」——那是一句**只测了 PHP 侧＋只读了一行 `wrapBuiltin_pow`** 的未验证断言，被新门 BLT 的同源对照臂打回（`2 ** [1]` b26 绿／`pow($o,2)` b17 红）。真因＝内置名表 `native_linker.zig:4288` 把 `pow` 映射到 **另一个函数 `php_pow_func`**，该体**无操作数检查**（对象/数组/非数字串静默给 float）且整数幂**无溢出检测**⇒ 实测 `pow(2,63)` 得 **integer −9223372036854775808**、`pow(10,19)` 得 −8446744073709551616（PHP 两者皆 float）＝P0 级静默错值。修法＝`php_pow_func` **委托 `php_pow`**（同一语义只留一份，`@mulWithOverflow` 溢出转 float）；★委托前必须先补 `b == ±1` 早退——`php_pow` 的逐次乘法只靠溢出退出而 `|b|==1` 永不溢出 ⇒ `1 ** 10^12` 无界，不补就是**把挂死从 `**` 扩到 `pow()`**（修后四形瞬时返回且与 PHP 逐字同）。门 BLT 28 臂：修前 `same=7 diff=21`（快照 `903f50a7…`）⇒ 落地后 `same=11 diff=17`（`626bd9d7…`），关掉的恰是 pow 族 6 枚（b17/b21/b22/b23 措辞＋b27/b28 回绕），残红 17 枚**全部先前已登记**（F-62 13／F-55 2／★新立 **F-63** 2＝大浮点**记法**不合 PHP：`9.223372036854776E+18` vs `9223372036854776000.0`，值对写法错，**不属** §七.7 的末位精度豁免）。26 腿链 7102 s 全 rc=0：三族门等值、主回归 Pass 67/Skip 1、**影子 `changed_rows=0`**（连续第二个纯模板轮达标）；R-169 产出的三重自保首次全链生效。★可复用普查结论：**收口任何「既是运算符又是内置函数」的面之前，必须查 `native_linker` 的内置名表**（`abs/min/max/intdiv/sqrt/fdiv/array_sum/array_product` 目标函数体内检查命中数全为 0），但 `array_sum/array_product/max/min/比较` 在 PHP 侧是 **Warning/Notice ＋返回值**、**绝不可加抛**（同 R-155 `count()` 的 over-fatal 陷阱）；★R-169（F-59 落地，老铁裁「本轮直接修」＝**纯模板轮**，§43）：算术族**拒绝对象操作数**（`checkArithmeticOperand` 旧写只拒「无数字前缀串」与 array ⇒ **对象直接通过**，被 NaN-boxing 兜底成 `0.0`，`$o + 1` 静默得 **float 1.0**、`$o / 0` 还抢先报 `DivisionByZeroError`）＋操作数消息改用 **类名**（新增走 `operandTypeName`，算术族保**自然顺序** `int + Foo`，与位运算族「对象恒排前」**不合并**；`valueTypeName` 其余 9 处调用点逐字不动）＋增量族**第三套措辞**（`php_increment/php_decrement` 末路拦对象 ⇒ `Cannot increment|decrement <类名>`）。★两条先验判断被实测否证：① 我担心 `DateTime - DateTime` 是 DateInterval 合法差、blanket 拒绝会 over-fatal ⇒ 实测 **PHP 自己就抛** `Unsupported operand types: DateTime - DateTime`；② 只改算术检查会让 `$o++` 抛成 `Foo + int`＝**把一种错换成另一种错**，该中间态被**单独量出来**（门 OBJ 11 臂档 `same=4 diff=7`）后才补增量守卫（R-165 半修教训的正面执行）。门 OBJ 建门 24 臂修前红 **17**（对象算术 15＋语句位 2）⇒ 落地后 35 臂 **`same=33 diff=2`**，残红**恰好只有**登记的 F-61 两枚（i8 bool 增量缺 Warning、i11 数组增量措辞）；守卫臂 o18..o24 含「拼接 `$s . "x"` 仍合法」「`null+1`/`true+1` 仍不抛」「`$o & 1` 措辞未被改坏」全绿。★波及面**穷举核实**：全模板内 `php_add/php_sub/...` 的调用者只有 `php_increment/php_decrement` 末路与 `pow()` 内置（`array_sum/array_product` 是内联累加、不经 `php_add/php_mul`）⇒ 不会把它们从「返回值」推成「抛异常」。★验收**分两段**（环境事故）：`c045` 前 12 腿达标后在 ZCENSUS 被 **ENOSPC** 打断，其后 13 腿 `rc=1 wall=0s`、regression 未跑、shadowcol 自行 `ASSERT_FAIL`（规则 29 的断言正确地拒绝出假差值）；`c046` 补跑 17 腿（10:08:46→11:13:42，3896 s）全 rc=0 ⇒ 合并读数为ABS 26/26、MSR 74/74、F45FACE 12/7、OPS 25/1、PD 18/2、S 47/47、AB/U/B/ZCENSUS 与 R-167 逐字同、**主回归 Pass 67/Skip 1 零回归**、**影子 `changed_rows=0 col_identical=yes`**（纯模板轮预言达成 ⇒ 不重冻、不归因）。★纪律产出两条：链必须做**磁盘前置断言**（ENOSPC 下失败腿长得跟真失败一样：`rc=1 wall=0s`），且**任一腿非 0 立即停链**；仓库根 `.zig-cache` 在同一点整目录消失，**非我删除、原因不做无据归因**，代次一致性改由 md5 断言承担。★新立 **F-61**（增量族数组措辞＋bool 增量 Warning）与 **F-62**（内置数值形参的**第四套措辞** `<fn>(): Argument #N ($name) must be of type <T>, Foo given`；`array_sum/array_product` 对对象**只 Warning 不抛**并返回 0/1；`max/min/比较` 走 Notice），门已建 `c047_builtin_numeric_object_gate_tmp.sh`（20 臂）待跑。；★R-168（**零 `src/` 改动的取证轮**，§42）：新建永久侧门 **ABS**（`c043_bit_assign_gate_tmp.sh`，26 臂）把 §41.9 挂出的 **F-58-b 打到证伪**⇒ 实测 **26/26 全绿**（复合赋值 `&= |= ^= <<= >>=` 的 string 写回、string 结果被 `> 0`／`strlen`／`(int)`／拼接／`+1`／`===`／真值判定／数组键／循环内 共 20 枚消费位、int×int 五枚守卫、`~` 三枚，以及 a21..a26 六枚**复合赋值抛出面**＝`CAUGHT` 且 `RET` 缺席且 `tail` 照打 ⇒ 站点＋路由＋「抛出后写回不执行」三件事同证）。机制两条读实：① `Value.asInt()` 是**全函数**（NaN-boxing 三级试完最后 `return 0`，`asBool` 直接读 `(val & 0x1)`）⇒ 本仓「声明类型 vs 实装值」的风险**探不到 panic，只能靠逐字节差分**；② 位运算结果寄存器**没有任何消费点插 `.asInt()`**（落地时保留 Value 形态赋值，`writePhpValueExpr` 对任何标签都只打印 `reg_N`）⇒ `.i64` 声明在此只是元数据 ⇒ **F-58-b 撤销**，门留作永久守卫。★F-60 定价补齐关键一块：同代同档同调用数实测 `php_bit_and ≈ php_add`（1583 vs 1597 ms）⇒ **R-167 的位运算 +32% 不是「位运算比算术贵」，而是位运算第一次付了算术在 R-165/166 已经付过的钱**⇒ 直接推论＝**快路不能只对位运算开**，否则等于重审已批准的算术代价；★唯一仍缺的数＝语料级稀释比，且**拒绝用估算代替**：主回归报表**无耗时列**、影子 old 侧 `be305cfa…` 是 R-145 代（隔四代发射变更，非同一代对照）⇒ 同代修前二进制需 `git worktree add --detach df31715` 独立构建（会写 `.git/worktrees`）⇒ **已请示，未擅动**）；★**F-60 已由老铁裁定为「乙：接受现状，不做快路」**（依据 §42.3 实测 `php_bit_and ≈ php_add` ⇒ 快路只会造成算术/位运算口径分裂），该项**关闭**，不再占用裁决队列；★R-166（F-45-ii 收口＝DCE 守卫由 `.div/.mod` 扩到 `.add/.sub/.mul/.pow`）已闭合（门 F45FACE 扩到 19 臂 ⇒ `raise_lost 4→0`、p11/p12/p15/p19 与 PHP 逐字节同、原 12 臂逐字不变；★新增门 AB 语料分母腿实测 `diff=0` ⇒ 语料行为暴露 0；影子 `changed_rows=0` 比预留的"允许合法非 0"更强；★副产物＝修掉 `test_loop_unroll.zig:286` 那枚"Temporarily expect .add to allow build"占位断言，本批一改它就红，实测 `inst1` 现在真的是 `.nop`＝该测试原本期望的行为；教训＝**改优化器必须前置跑 `zig build test` 再开链**，本批首开链就在 buildtest 腿 rc=1 才撞上，已停链重开）；★R-165（F-46 甲型＝抛出站点改可捕获 TypeError **＋** 给 `.add/.sub/.mul/.pow/.neg` 补异常路由，两处缺一不可）已落地、25 腿链进行中（门 OPS 修前 `same=9 diff=17 aot_caught=0 aot_exit255=12` ⇒ 修后 `same=23 diff=3 aot_caught=14 aot_exit255=0`，3 枚残红身份逐枚可归因＝o5/o14 属 **F-56** 字面量 `%` 常量折叠绕过、g4 属 **F-55** 结果类型；★原登记「缺数组检查」是**误诊**——`checkArithmeticOperand:6076` 早已拒数组，真因是 `emitUnsupportedOperandError:6181` 的 `noreturn`+`exit(255)` 绕过路由；★半修态（只改抛出、不补路由）实测会多打 `RET|` 且未捕获形从"立即终止"变"继续跑"＝自造回归 ⇒ 已还原复验后再按甲型重落；★本批**改了发射器** ⇒ 影子 `changed_rows` 允许合法非 0，与 R-158b…R-163 那串"第 N 代同值"批不同）；★R-163（F-50 `preg_*` 分隔符/修饰符校验，**纯模板**）**已落地并 21 腿验收闭合**（链 `17:54:22→19:07:46` 4404 s、影子 `changed_rows=0`＝第 **11** 代发射同值、★门 S 47 臂仍 `diff=0`（本批改的就是它下游解析器）、主回归 Pass 67/Skip 1＝F-50 语料暴露 0；门 PD 修前 17 臂 `same=7 diff=10` ⇒ 修后 20 臂 `same=18 diff=2`，旧 17 臂全绿、红恰为新登记的 **F-53** 两枚；★建门轮两条预估被实测否证——成对分隔符 `(a)`/`{a}` 从未支持、缺校验面覆盖整个 preg 家族而非只 `preg_match`；合法修饰符集合＝**实测 13 枚** `imsxnurADJSUX`（第一版用 `error_get_last()` 得出"全部 UNKNOWN"的假结论，必须 `set_error_handler` 逐轮清零才测得准）；落地当场因 `_ = matches_ref;` 变成 pointless discard 导致 20 臂全 `compile_fail`，是「模板改动只有 AOT 产物编译才验得住」（F-38）的现形）；★R-160（F-41 丙型「arity 金丝雀」）**验收闭合**（§36：链 `16:16:30→17:26:23` 共 4193 s、影子 `changed_rows=0`＝自 R-148b 起**第 10 代发射同值**、门 AC `canary 0→7` 而 `compile_fail`/`zig_raw` 逐枚未动；★丙型**不解决**切片形参面（`json_decode()` 编译通过、运行期才炸）与用户函数/方法面，那三面属甲型）；★R-160b/R-160c（§37）＝甲型前置测量**已闭环**：`stdlib.zig:24-47` 早已用 `fn_table` 的 min/max 做中央校验（tree/fast 走、AOT 与 bytecode 不走）⇒ 表的 10 枚错值**今天就是 tree/fast 的活缺陷**（5 枚过度拒绝＋3 枚该拒不拒），而 **AOT 列补测否证了「把 AOT 接上表」的可行性顺序**——那 5 枚里 AOT 只对 `implode($a)` 失败，另 4 枚（`array_merge()`/`array_push($a)`/`array_diff($a)`/`array_unshift($a)`）AOT 与 PHP 逐字节等值（切片形参）⇒ **先修表再谈消费**，否则当场造 4 枚新红（违规则 30）；新立 **F-47/F-48/F-49**（全属非 AOT，待明示）＋ **F-50**（`preg_match("b",$s)` 缺分隔符校验且**返回错值 1 而非 false**，门 S 无臂可抓 ⇒ R-163 自办））（链 `16:16:30→17:26:23` 4193s，影子 `changed_rows=0`＝自 R-148b 起**第 10 代发射同值**；门 AC 13 臂 `compile_fail=8 canary=7 zig_raw=7`，12 臂口径与修前仅 `canary 0→7` 之差；门 F45FACE/Y 复证 R-161 档全等值；主回归 Pass 67/Skip 1；helper 签名登记率 **539/539**、`comptime/anytype/...` 排除 0 枚；★建门轮两条预估被实测否证——a12 `implode(",")` 其实是第 7 枚定长形参站点、`residue=7` 是我自己 KEEP_TEMP 留下的而非编译器泄漏；★丙型**不解决**切片形参面（a7 `json_decode()` 编译通过、运行期才炸）与用户函数/方法面（a10/a11），那三面属甲型＋运行期守卫）（★R-161=F-45（乙型）：DCE Phase 3 守卫追加「可抛出算术指令结果被丢弃也不删」+ 新谓词 `isRaisableArithmetic`（★按实测**只含 `.div`/`.mod`**）⇒ 门 F45FACE `on_eq_off=no` **9→2**（剩 p11/p12＝故意不收的 `.add/.mul`＝**F-45-ii**，其 TypeError 今天不可捕获⇒属 F-39 族）、p09/p10 **与 PHP 逐字节等值**；门 Y `y7` 回收 ⇒ 改档 `same=5 diff=5 zig_escape=1 cf=2`，红集降为 `y2 y4 y8 y9 y10`；★语料暴露实测 **0**（门 AB 折叠 `DATETIME` 后 `equal=67 diff=0`；首轮 f119/f175 系时间戳**假红**）；★新立 **F-46**（数组操作数的算术 TypeError **两臂都不抛**＝操作数类型检查缺数组，与 DCE 正交）；新资产＝门 AB＋门 F45FACE（14 臂，判据 `on_eq_off`）＋21 腿链；★R-160（F-41 丙型）方案已定：失败后自解析生成码报可读 arity 诊断（不碰子进程管道、不建 arity 表），甲型随后／★R-159=F-37：`php_intdiv` 两枚站点由「Zig error 外逸 / `@divTrunc` 静默回绕」改为可捕获 `DivisionByZeroError`/`ArithmeticError`（**纯模板**、不重建二进制、`builtin_map` 不动）⇒ 门 Y `y5 y6` 转绿、改档 **12 形 `same=4 diff=6 zig_escape=1 compile_fail=2`**，★门 Y **首次入链**（R-155/156/158b 三链均无 Y）；★修门轮否证旧口径「y7=`1 % 0` 是同族已正确先例」——`printf` 里裸 `%` 把探针静默截成 `1`，该臂从未测过取模 ⇒ 改转义口径后 y7 转真红并**新立 F-45**（结果被丢弃的 `%`/`/` 语句被 DCE 整条消除，A/B `--aot-disable-pass=dce`/`--aot-max-iterations=0` 两支复现 CAUGHT，待裁决）；★另登记一次资产事故：误写 `rm` 删掉未入库的门 Y 脚本，靠删除前 TSV 快照**逐臂字段比对**复验重建（除 ELAPSED 外全等）；模板锚点自 `:12811` 起 **+10**（§32.6 换算表）／★R-158b=F-42：`tryRemoveTrampolineBlock` 释放快转块前改道 `exception_handler`（`optimizer.zig` +29/−0）⇒ **门 Z** 面孔门 `dangling 6→0`、门 P `compile_fail 2→0`（`f35` 转绿、`f34` 转为语义红 ⇒ **新立 F-44**：`ir_generator.zig:3744 redirectThroughFinally` 在 finally 体内 throw 时把整个 finally 体重发一份；A/B 关 cfg_cleanup 实测仍双打 ⇒ 属暴露非引入，待裁决）；同时**否证 §30.6 两条口径**——「`.index` 陈旧」（`analysis.zig:273-275 rebuildCFG` 一直统一重编号）与「用 `Dead blocks removed` 当分母」（旗标只由三枚删块站点之一 `:3364` 递增，恰好漏掉肇事的 trampoline 面）；门 Z 全语料普查 `total=68 dangling=0 ok=68` ⇒ 语料对本族零暴露）／★R-156=F-22：门 P 注册红 `f26` 已回收，现行门 P = **78 形 `same=72 diff=4 compile_fail=2`**，四枚红 `v2 i1 i2 f12` + 两枚既存 panic 臂 `f34 f35`=新立 F-42；同时改判 F-36（与 Error 支无关，真机制＝file/line 在 setException 惰性注入 ⇒ 未抛出的异常对象取不到位置）并新立 F-43（`function_exists("php_bool_or")` AOT=true ⇒ helper 登记泄漏成 PHP 可见函数名，与 F-4 同族））**（R-138 = 内省枚举族八项落地 + 永久侧门 P 建成，2026-10-12，详见 §12；R-141/142/143 = F-8a 参数默认值面、F-12/F-12b 参数名面，详见 §14–§16；**R-144 = F-5/F-7 PCRE flags/offset 全族收口 + 新立并修复 F-13（`preg_match` 实参 ≥4 时引用装填丢失），详见 §17**）。⚠️ **§10 的 R-137b/R-137c 记录为假阳性**（抛出支从未入库，已由 R-138 重落，更正见 §10 内联与 §12.0）。**门 P 现行读数（R-149 定档）= **76 形 `same=71 diff=5`**，5 枚恰为注册红 `v2/i1/i2/f12/f26`（F-8b／F-3×2／F-18 漏报／**F-22 多语句 finally**）；**f33（原 F-23）已由 R-149 的 F-24c 转绿**——它不是独立缺陷，而是「`extends`/`implements` 父名被解析两次」的症状（工单 §22）；新建**门 T**（R-150 定档 **19 形**，F-24 族：7 枚注册红 `t2 t8 t9 t11 t12 t13 t19` + 1 枚注册 compile_fail `t17`；F-24a/t1·t4·t5·t14 与 F-24b/t6 已转绿，另新立 F-24e 与 F-25）；**F-21 六枚臂（f15 f17 f19 f20 f21 f23）已由 R-148 全部转绿**，catch 类型名解析六枚臂（f27–f32）同批转绿；其「嵌套外溢」旧措辞作废（真根因＝单臂 catch 不建派发块，见 §21.1）；**r10 与 n15 已分别由 R-146／R-145 转绿，f14（F-20 handler 倒灌）由 R-147 转绿**；**n15 = F-1 已于 R-145 转绿**，其守卫移交 F 组 f1…f13（合法性矩阵，全部 PHP 8.5.8 实测）。R-144 轮为 39 形 `same=34 diff=5`（历史快照）；R-138 建成代次为 35 形 `same=31 diff=4`（见 §12.7，仅作历史快照）。**门 S 现行读数（R-144 建成轮）= 47 形 `same=47 diff=0`，判据即 `diff=0`（本门无注册红）**，修复前 30 形 `same=9 diff=21`（§17.1/§17.5）。门 M 19 形 `red=0 green=19`、门 D8 14/14、门 N 7/7、门 O 6/6、门 Q `same=5`、门 R `same=8 diff=1`、普查门 B `diff_impl=3`；`zig build test` 21/21 & 326/326；主回归 **13:38:37（R-149 代）Total 68 / Pass 67 / Fail(Compile·Runtime·Diff) 0 / Skip 1**，且影子 vs R-148b 列 **`changed_rows=0`**（F-24c 与 F-24a/b 均语料发射中性实测：影子 vs R-148b、vs R-149 两次 `changed_rows=0`）（★R-148a 代曾掉到 Pass 66：本批自造的 `f006 catch (\Throwable)` 回归，已由 `resolveClassName` 收口复证，见 §21.9/§21.10）（失败明细仅 1 行 `f004 SKIP` ⇒ 回收枚 0；判据取明细行存在性而非汇总数，见 [[feedback-aot-regression-rules]] 规则 27）；影子 `total=68 same=0 diff=68 miss=0 invalid=0` @1037s，且 **new-side 列相对 R-144 代 `changed_rows=68 / unchanged=0`** ⇒ R-145 因入口守卫进入每个 `main.zig`，**是一次彻底的影子重冻事件**（前缀 `be305cfa` 须在「提交」时按当代次重冻）。**当前代次（R-149 定档）**：`ir_generator.zig` **`f3d13cb82395d945d2a246b2158589ea`**（R-149 F-24c；R-148b 值 `81dffec5…` 作废）／`optimizer.zig` `6cffa137…`（R-147）／二进制 **`1abad89e2166d15e32fc304e2d071c28`**／门 P 脚本 **`cb1a622797cc7b0519f38dc1f8ca3bb1`**（76 形）／影子基线列 `c010_shadow_newside_r148b_tmp.txt`（表身 `f19fb070…`，R-147/R-148a 两列并存）；旧值 `8b5c65a1…`／`bbff3b4a…`／`001bc245…`／`8dae7b2b…`／`eab47607…`／`37a86a66…` 作废。原「R-147 定档」：`runtime_lib_template.zig` `4ff0befc7c5b50d4fcfb8b1fd1f057e7`（R-147 未变）／`native_linker.zig` `49a3da31660fef4963b8eb50d7587987`（未变）／`ir_generator.zig` `0242d8b5a960a8b8e06b063494f6ec23`（未变）／**`optimizer.zig` `6cffa137f766bdd2a13769c7ba3314b5`（本轮新增守卫）**／二进制 `8b5c65a1f34af70977e73e6c4dea2bd7`（**R-147 改优化器 ⇒ 已重建**，`fec549b26ab4d58f77bfa5316f61445e` 作废）／门 P 脚本 `eab47607d8d4d02979ed17dcdc76bb3b`／门 S 脚本 `f3c2c9e6b1a319cd76a297217212fb54`（未变）；影子 new-side 整列已落盘 `fuzzy_scripts_720/tmp/c010_shadow_newside_r147_tmp.txt`（68 行，表身 md5 `628aa13b3778359d1210c6800901f687`）；原 `3d5c0c8aa86954d389f533c1b1c184e9`（门 P 39/57 形代）；本批中途代次 `0b9cf3a7…`/`d40ee9a9…` 与 R-144 轮 `5c0ecf42…`/`86174723…`、R-145 中途轮 `67a60675…`（模板）与门 P `5904939b…`、R-144 轮 `5c0ecf42…`/`86174723…`、R-138 轮 `b356e19e…` 均作废（见规则 25）。**待裁决**：F-3（门 P 注册红 i1/i2）；F-1 已落地（R-145，§18）、F-2 已落地（R-146，§19）；**F-25 已销票（批次十一，零落码）：F-147 的 `__fn_` 前缀机制实测覆盖全 22 枚撞名单（i/str/value/…/existing 全 SAME）＋反射面 SAME，无需乙型落码；见 §238.6**；**新增 F-29「类声明提前登记」（R-153 归因）＝F-24d 的硬前置：AOT 启动期一次性登记所有类，PHP 在声明语句执行处登记（d8/d9 实测 `class_exists` PHP=n／AOT=y）⇒ 直接在登记处加「父类缺失即 fatal」会把 PHP 不报错的场景变成 over-fatal，两者必须一起排；语料面：未解析父/接口引用 0 枚、作用域内类声明 0 枚 ⇒ 双双看不见**；F-27 第 1 层（属性位）已落地（R-151b，§25.3）⇒ **R-154 更正：类型检查实为三条互不复用的链，R-151b 只收了属性位**（形参位 v9/v27/v28、`instanceof` 位 v5/v6 由 R-154 落地；返回值位的「绿」被证伪为新立 F-35，见 §28.2/§28.9）；F-28 已随 R-154 落地，并新建永久侧门 **门 V**（定档 **29 形 `same=18 diff=11 compile_fail=0 bad_probe=0`** @122s，登记轮修前 `same=10 diff=19`）；F-24d（t9/t11）待修；**★R-154 新立六张面孔（全部未修、待裁决，§28.4–§28.9）＝F-30：PHP 8.5.8 实测 `Error` **不再继承** `Exception`（`is_subclass_of('TypeError','Exception')=false`、`get_parent_class('Error')=false`），AOT 仍按旧层级过度捕获 ⇒ 跨切面／F-31：`throwException:21822` 把异常置成**字符串**伪值 ⇒ `catch` 永不命中且 fatal 文本类名错，调用点实测 **17 枚**，逐枚须先测真值异常类别／F-32：`PHPObject.toString:19437` 无 `__toString` 时 fail-open 返类名／F-33：`count()` 对非 Countable 返 0（语料高频，改前必须普查）／F-34：`spl_object_id()` 对闭包返 0／F-35：返回值类型位**完全不校验**（`: object` 返回 `int` 静默放行）；**★R-155（§29）＝门 W（20 形 `same=7 diff=13`）与门 X（9 形）建成 ⇒ 实测否证我自己提的「`php_count` 需补解引用」前置（x1/x2/x3 引用三形本就与真值等值 ⇒ 引用在载入侧已解）；F-33 第一批已落地（`php_count` 非 Countable ⇒ `throwThrowable("TypeError", …)` + 专用 helper `countArgTypeName`）⇒ 门 X `x6`/`x9` 转绿且 `x4` 按 §28.7.2 **设计留红**（接口判定须与 F-3 内建接口表同批，否则打红 `SplFixedArray`/`ArrayObject`）、门 V `v15` 转绿（`18/11`→`19/10`）；另新立 F-36（`new Error(...)->getFile()` 为空而 `new Exception(...)` 非空 ⇒ **Error 根与 Exception 根不等价**，「搬根」必须含构造期属性初始化）／F-37（`intdiv(1,0)` 打印 `error: DivisionByZero` 且 **rc=1** ⇒ Zig error 外逸，属 F-9/R-145「未捕获必须 PHP 风格 fatal + rc=255」族的漏网站点，门 R 现有臂抓不到）／F-38（`zig build test-aot` **6 处编译错误**全在 `test {}` 块内 ⇒ AOT 单测步骤长期失编译；运行期模板的编译验证实际由 AOT 产品编译承担，旧「`zig build test` 覆盖模板」口径作废，见 §28.13.2）**；**F-20（f14，P1，try 前语句异常被无关 catch 吞）已落地（R-147，§20.2–§20.3）＋**F-21（六枚臂 f15 f17 f19 f20 f21 f23）已落地（R-148/R-148b，§21：根因＝单臂 catch 不建派发块 + 末臂 else 落点；含本批自造的 `\Throwable` 回归收口）**＋**新立 F-22（f26，多语句 finally 与 pending 异常共存，属暴露非引入）与 F-23（f33，命名空间用户类 `extends \Exception` 后内建方法整族丢失，前缀 `be305cfa` 证非本批引入）待归因****＋F-4 去重（删代码，§17.7 记「裸侧未动」的理由）／F-6（`debug_backtrace`）／F-8b（设计分叉，§14.4）／F-10（删功能，登于 013）／**F-13b、F-14、F-15（§17.7）**／**F-16（入口未捕获异常上报，R-145 已修，§18.3）、F-17（trait 名限定的 Deprecated 文本，§18.7）**；F-5/F-7/F-12/F-12b 已落地；**F-11 未登记（编号保留，勿误读为存在该项）**。门 M 终态 **17 形 `red=0 green=17`**（链 XI 同口径全绿：影子 68/68、主回归 Pass 67/Skip 1、门 D8/H/H2/I/E/F/G 注册值保持，2026-10-11 07:05:35 报表）：门 M `red=5→0 green=3→8 compile_fail=0 bad_probe=0 residue=0`（链 VIII 同口径全绿：影子 68/68 零漂移、主回归 Pass 67/Skip 1、门 D8/H/H2/I/E/F/G 与 R-127 代注册值一致；二进制随链 VIII 代 `5c436e9e…` 后续树，runtime 模板不改变解释器二进制 md5）；落地含两处自纠（php_instanceof 重写误删 Throwable 块 ⇒ 补回；伪接口比较 eqlIgnoreCase ⇒ `instanceof stringable` 双拼写 ✅）；变更文档 `docs/changes/2026-10-11/AOT-CODEGEN-012_类名族CI_R128_2026-10-11_fbe6382a.md`
 **发现日期**: 2026-10-11（R-127 收尾轮顺带取证；与函数名 CI 同族，PHP 类名本不区分大小写）
-**触发档**: 默认档（`--compile --no-debug-info`）
+**触发档**: 默认档（`--no-debug-info`）
 
 ## 1. 取证电池（8 形实测，PHP 8.x vs AOT）
 
@@ -1962,7 +1962,7 @@ pub fn rebuildCFG(func: *Function) !void {
 
 | 量法 | 读数 | 有效性 |
 |---|---|---|
-| `--compile --no-debug-info --verbose` 抓 `Dead blocks removed`（全 68 逐形，产物 `aot_compile_*` 逐枚删） | **`scripts_total=68 删块脚本数=4`**：`f009_oop_decorator_chain_command=1`／`f037_adapter_unified_cache=1`／`f048_match_pattern_dispatch=2`／`f177_graph_traversal_dfs_bfs=1` | ★**只是下界且是错的面孔**：旗标 `dead_blocks_removed` 全仓仅 `optimizer.zig:3364` 一处递增（声明 `:235`、打印 `:272/:1045`、递增 `:3364`、测试 `:6504/:6518`），**恰好只统计 Face C**，而肇事面是 Face A ⇒ §30.6.1 第 4 项的口径作废 |
+| `--no-debug-info --verbose` 抓 `Dead blocks removed`（全 68 逐形，产物 `aot_compile_*` 逐枚删） | **`scripts_total=68 删块脚本数=4`**：`f009_oop_decorator_chain_command=1`／`f037_adapter_unified_cache=1`／`f048_match_pattern_dispatch=2`／`f177_graph_traversal_dfs_bfs=1` | ★**只是下界且是错的面孔**：旗标 `dead_blocks_removed` 全仓仅 `optimizer.zig:3364` 一处递增（声明 `:235`、打印 `:272/:1045`、递增 `:3364`、测试 `:6504/:6518`），**恰好只统计 Face C**，而肇事面是 Face A ⇒ §30.6.1 第 4 项的口径作废 |
 | **门 Z**＝`fuzzy_scripts_720/tmp/c026_dangling_ref_census_tmp.sh`（`--verify-ir --no-opt-fallback`，全 68 逐形单文件编译，桶 `DANGLING_REF/OK/OTHER_rc`） | 读数 **`Z_DONE total=68 dangling=0 ok=68 other=0`**（767 s；R-158b 链内 ZCENSUS 腿复测同值，见 §31.12） | ★这才是 F-42 的**有效分母**，且覆盖 A/B/C 三面的所有引用类型。**探针覆盖面已核**：`verifyModule` 在 pass 主循环里**每枚 pass 之后都调**，其中 cfg_cleanup 处有两枚 ⇒ `optimizer.zig:600-605`（模块级 `runCFGCleanup` 后）与 `:736-741`（超大函数的逐函数快路 `cleanupCFGInFunction` 后）⇒ Face A 的释放动作**一定被校验器看过**，不是「碰巧没跑到」 |
 | 规则 41 口径（语料暴露） | 语料 `} finally {` 计数 = **0**（R-156 实测）⇒ Face A 的入口条件（空 catch 块）在语料内**不可达** | ⇒ 修复对基线**零暴露**，属「合法 PHP 编译不过」类；主回归与影子预期逐字节不变（`optimizer` 只改「删块前多改道一次」，语料无该形态 ⇒ 生成码不变）⇒ **影子不得漂移**是本轮硬验收项 |
 
@@ -2039,7 +2039,7 @@ pub fn rebuildCFG(func: *Function) !void {
 | **门 Y（首次入链）** | `c024_zig_error_escape_tmp.sh` | **`89cd0ef91e1ad7a3348c9579e07b476a`**（★旧值随误删事故不可核对，见 §32.5） | 12 形 `same=4 diff=6 zig_escape=1 compile_fail=2`，注册红 `y2 y4 y7 y8 y9 y10` + `cf` `y1 y3`；★`zig_escape` 是正交旗标，非互斥桶 |
 | IR 生成 / 发射 | `ir_generator.zig` / `native_linker.zig` | `f3f11deff95fce0adfd0758aab32fac3` / `31f9433d7e6fd3b130cca60f0d8fc80a` | 本批**未动**（F-44 待裁决 ⇒ 留待下一批） |
 | ★优化器 | `src/aot/optimizer.zig` | **`e720145e5da407335bc301fbdfb0c909`**（R-147 值 `6cffa137…` 作废） | `+29/−0`：新增 `redirectExceptionHandlerRef` + trampoline 站点一行调用 |
-| 二进制 | `zig-out/bin/php-interpreter` | **`b71f9f41f182161df7ebab04a0b64879`**（R-156 值 `4e048f47…` 作废） | ★本批改 `optimizer` ⇒ **必须重建**；中间代 `e5a6522d…`（无自环守卫）/`df1feb36…`（守卫但注释未更正）均作废 |
+| 二进制 | `zig-out/bin/php-aot` | **`b71f9f41f182161df7ebab04a0b64879`**（R-156 值 `4e048f47…` 作废） | ★本批改 `optimizer` ⇒ **必须重建**；中间代 `e5a6522d…`（无自环守卫）/`df1feb36…`（守卫但注释未更正）均作废 |
 | 影子基线列 | `c010_shadow_newside_r156_tmp.txt`（表身 md5 `f19fb070ba1b86c34f02b3883de8e4dd`） | — | R-158b 列须与之 `changed_rows=0`（语料无 Face A 形态） |
 
 ### 31.12 R-158b 验收链 19 腿读数（`R158B_CHAIN_START 2026-10-14 09:51:06 bin_md5=b71f9f41…`）
@@ -2375,7 +2375,7 @@ ARITY_DONE builtin_map_names=464 in_fn_table=299 missing_from_fn_table=165 php_r
 | 资产 | md5 | 说明 |
 |---|---|---|
 | `src/aot/optimizer.zig` | **`ba0e0f579518908e030fc09ca994147f`** | R-161 增量 `+19/−1`（谓词 + DCE 守卫）；R-158b 的 `e720145e…` 作废 |
-| `zig-out/bin/php-interpreter` | **`d824ad999d10ec232255999d8edddfad`** | 改 optimizer ⇒ 必须重建；R-158b/R-159 的 `b71f9f41…` 作废 |
+| `zig-out/bin/php-aot` | **`d824ad999d10ec232255999d8edddfad`** | 改 optimizer ⇒ 必须重建；R-158b/R-159 的 `b71f9f41…` 作废 |
 | 门 AB `c031_dce_ab_gate_tmp.sh` | `17d3cbe3dd9150ccee99e2f936486c53` | 归一加时间戳折叠 + 接 `TSV_OUT`；表身 `c031_dce_ab_tmp.tsv` |
 | 门 F45FACE `c032_f45_face_gate_tmp.sh` | `5eb4c077eb524764f885eddaa12f6524` | 14 臂；汇总列已修正；表身 `c032_f45_face_tmp.tsv` |
 | 门 Y `c024_zig_error_escape_tmp.sh` | `1b23d3e81dc5a85b10990dc7643891b6` | R-161 改档（y7 回收 ⇒ 红集 `y2 y4 y8 y9 y10`） |
@@ -2639,7 +2639,7 @@ helper 签名登记率实测 **539/539**（`grep -c "^pub fn php_"` ＝ 539；�
 | `src/aot/native_linker.zig` | **`9eb19280e01eea3740dea1ffa00bddbb`** | ＋246/−0（金丝雀 6 枚私有函数 + 失败分支一行调用） |
 | `src/aot/optimizer.zig` | `ba0e0f579518908e030fc09ca994147f` | ★未变（R-161 值保持） |
 | `src/aot/runtime_lib_template.zig` | `6d520849c9a7eab50082c62e924662dd` | ★未变（只被**读**取签名） |
-| `zig-out/bin/php-interpreter` | **`fe5d70d42745ab8e3fddc8a66139d6b6`** | 改 `native_linker` ⇒ 必须重建；R-161 的 `d824ad99…` 作废 |
+| `zig-out/bin/php-aot` | **`fe5d70d42745ab8e3fddc8a66139d6b6`** | 改 `native_linker` ⇒ 必须重建；R-161 的 `d824ad99…` 作废 |
 | 门 AC `c034_arity_canary_gate_tmp.sh` | **`87d4c39b37811aaf2fa70901a097cbd9`** | 13 臂永久侧门；表身 `c034_arity_canary_tmp.tsv`（**无表头**）；★建门轮中途曾以 `f2146a28…` 登记 12 臂修前档，其后加 a13＋改归一折叠 ⇒ 该值作废，修前读数已在 §36.2 逐枚落表 |
 | 链 `c035_r160_acceptance_chain_tmp.sh` | **`9151aeca615c1a5475a13a0d2cb3bb6e`** | ★链后按 §36.8 取证更正改为**按内容取 DONE**（旧值 `78a9755b…` 作废；作废前的读数已逐腿用表身/腿文件复核，判定不受影响） |
 | 影子 new-side 列 | `c010_shadow_newside_r160_tmp.txt`（表身 md5 `f19fb070…`） | ★第 10 代同值，作 R-161 后续代的 BASE |
@@ -2744,7 +2744,7 @@ helper 签名登记率实测 **539/539**（`grep -c "^pub fn php_"` ＝ 539；�
 | 资产 | md5 | 说明 |
 |---|---|---|
 | `src/aot/runtime_lib_template.zig` | **`7bfee93178e59bd83c405e4775a80673`** | ★本批唯一 `src/` 改动；R-159 的 `6d520849…` 作废 |
-| `zig-out/bin/php-interpreter` | `fe5d70d42745ab8e3fddc8a66139d6b6` | **未重建**（纯模板） |
+| `zig-out/bin/php-aot` | `fe5d70d42745ab8e3fddc8a66139d6b6` | **未重建**（纯模板） |
 | `src/aot/native_linker.zig` / `src/aot/optimizer.zig` | `9eb19280…` / `ba0e0f57…` | 未变 |
 | 门 PD `c036_preg_delimiter_gate_tmp.sh` | **`2bdb246eaee92fb6dcbd2c667a006af9`** | 20 臂（修前登记时为 17 臂 `f2d1ec98…`，其后加 pd18–pd20 承 F-53）；表身 `c036_preg_delimiter_tmp.tsv`（**无表头**） |
 | 链 `c037_r163_acceptance_chain_tmp.sh` | **`55cd8c9db28e650a64161fc7ee4793fe`** | 21 腿；★首条采用「按内容取 DONE」口径 |
@@ -2884,7 +2884,7 @@ helper 签名登记率实测 **539/539**（`grep -c "^pub fn php_"` ＝ 539；�
 |---|---|---|
 | `src/aot/runtime_lib_template.zig` | **`a72ad897776fd520e322dce01005710c`** | 抛站点改可捕获 + pow/neg 补检查（R-163 的 `7bfee931…` 作废） |
 | `src/aot/native_linker.zig` | **`28f8271a6044ab8568fa5a1895d122b4`** | 五枚算术分支补路由块（R-160 的 `9eb19280…` 作废） |
-| `zig-out/bin/php-interpreter` | **`b3b6c07d9c4a655871c0271a1ecf4cae`** | ★发射器改动 ⇒ 必须重建（`fe5d70d4…` 作废） |
+| `zig-out/bin/php-aot` | **`b3b6c07d9c4a655871c0271a1ecf4cae`** | ★发射器改动 ⇒ 必须重建（`fe5d70d4…` 作废） |
 | 门 OPS `c038_operand_type_gate_tmp.sh` | `620f69c338b450e398a880e99bafc034` | 26 臂永久侧门；表身 `c038_operand_type_tmp.tsv`（**无表头**，聚合勿加 `NR>1`） |
 | 链 `c039_r165_acceptance_chain_tmp.sh` | `ddf651f561b13b7cbce8d38a15291337` | 25 腿；★首条**预注册"影子允许合法非 0 ＋ 逐枚归因规则"**的链 |
 | 半修补丁留存 | `fuzzy_scripts_720/tmp/c038_half_fix_experiment_R165.patch` | 回退前的"只做①"实验件；★**不要单独 apply**（缺路由⇒自造回归，§39.6 已记） |
@@ -3210,7 +3210,7 @@ C042CENSUS_DONE total=68 bit_only=24 modpow_only=2 both=9 neither=33
 | 途径 | 判定 |
 |---|---|
 | 主回归报表 `regression_report.md` | **无耗时列**（只有 Total/Pass/Fail/Skip 与失败明细）⇒ 拿不到逐枚 runtime |
-| 影子门的 old 侧 `/tmp/c010_prefix_backup/php-interpreter.prefix` | md5 `be305cfa…` 是 **R-145 代**，与 r166 之间隔了 R-160/163/165/166 四代发射变更 ⇒ 用它 A/B 会把 R-165 的算术路由代价混进 F-58 的读数，**不是同代对照** |
+| 影子门的 old 侧 `/tmp/c010_prefix_backup/php-aot.prefix` | md5 `be305cfa…` 是 **R-145 代**，与 r166 之间隔了 R-160/163/165/166 四代发射变更 ⇒ 用它 A/B 会把 R-165 的算术路由代价混进 F-58 的读数，**不是同代对照** |
 | `git worktree add --detach /tmp/… df31715` ＋ 独立构建 | 唯一能得到**同代修前二进制**的办法；会写 `.git/worktrees`（可 `git worktree remove` 撤销）⇒ 属"动仓库状态"，**先请示**（§六） |
 | 已有的同代微基准 | 修前 `1ebb5a8b…` vs 修后 `c514f194…` 跑**同一对 bench 文件**：bit 2119→2803 ms（+32%）、mod A 456→473 ms（+2～4%，且 A≡C）⇒ 微基准侧代价已闭合，缺的只是"这个代价在真实脚本总耗时里占多少" |
 
@@ -4466,7 +4466,7 @@ PHP 真值逐条复跑（`/tmp/f62f_spot.php`）：`substr('abc',$o)`⇒`Argumen
 唯一 SAME 是 `g1`，且它 SAME 的原因是**我的探针退化**（`/a.b/i` 打 `"AB"`＝三字符模式打两字符主题）⇒ 修后已换成有效形复验。
 
 ### 63.4 ★`d14` 的实测性质要升级：不是"静默给错值"，是**编译器自己崩**
-F2I 跑基线时 shell 报 `Abort trap: 6`，落在 `timeout 180 "$AOT" --compile …` 上，臂＝`switch ($v) { case 1e19: … }` ⇒ §54.3 写的"编译期 `@intFromFloat` 越界是 Zig 非法行为"在此**以 SIGABRT 现形**（合法 PHP ⇒ 编译器当场崩，无产物、TSV 记 `COMPILE_FAIL ERR[]`＝抓不到错误文本，因为它不是 Zig 诊断而是运行时 trap）。
+F2I 跑基线时 shell 报 `Abort trap: 6`，落在 `timeout 180 "$AOT" …` 上，臂＝`switch ($v) { case 1e19: … }` ⇒ §54.3 写的"编译期 `@intFromFloat` 越界是 Zig 非法行为"在此**以 SIGABRT 现形**（合法 PHP ⇒ 编译器当场崩，无产物、TSV 记 `COMPILE_FAIL ERR[]`＝抓不到错误文本，因为它不是 Zig 诊断而是运行时 trap）。
 ⇒ 定级修正：F-76 属 **P0 编译器崩溃**族，不是"可能给错值"。⇒ 也解释门为何要带 `ERR[]` 空字段：这类崩法**没有**可 grep 的 `main.zig:NN: error:` 文本，只看分桶会误判成"普通编不过"（已在 §63.1 的 cf 身份里点名）。
 ★纪律条：**基线跑动时 shell 抛出的 `Abort trap`／`Segmentation fault` 文本必须回捞进工单**，它常常比桶名更接近真相（本轮若无那行 shell 输出，F-76 会被继续当成"静默错值"低配处理）。
 
@@ -4972,7 +4972,7 @@ R-178 阶段我据 ESCG `28/28 compile_fail=0` 汇报"发射面已修完"。**�
 
 ### 74.5 复测路径（体验流程）
 1. `timeout 900 bash fuzzy_scripts_720/tmp/c092_string_escape_gate_tmp.sh` ⇒ 期望 `arms=32 same=32 diff=0 compile_fail=0 bad_probe=0`。
-2. `timeout 400 zig-out/bin/php-interpreter --compile --optimize=release-fast --output=/tmp/c103f175/aot_compile_f175 fuzzy_scripts_720/pass/f175_decorator_strategy_template.php` ⇒ `rc=0`；再 `timeout 10` 分别跑 `php` 与产物，`diff` ⇒ 23 行零差。
+2. `timeout 400 zig-out/bin/php-aot --optimize=release-fast --output=/tmp/c103f175/aot_compile_f175 fuzzy_scripts_720/pass/f175_decorator_strategy_template.php` ⇒ `rc=0`；再 `timeout 10` 分别跑 `php` 与产物，`diff` ⇒ 23 行零差。
 3. 全链复跑：`timeout 14400 bash fuzzy_scripts_720/tmp/c104_r178b_acceptance_chain_tmp.sh`（先 `zig build` 使 `EXPECT_BIN=ad01b4bb…` 命中，否则代次断言 `exit 1`）。
 4. 双抽取定漂移：`GEN=r178b BASE=fuzzy_scripts_720/tmp/c010_shadow_newside_r177_tmp.txt bash fuzzy_scripts_720/tmp/c010_shadow_col_extract_tmp.sh` ⇒ `changed_rows=1`。
 
@@ -5999,8 +5999,8 @@ fn wrapBuiltin_preg_last_error_msg(ctx: Value, args: []const Value, allocator: A
 
 ### 88.3 ★§82 ⑤a 判据的**实测替代**，以及一条我自己造的失误
 ⑤a 原形＝"用 `ZIGPHP_AOT_KEEP_TEMP` 留新旧两代 `main.zig`，逐枚 diff 断言**恰为一行新增**"。
-★**本批开工前没备份旧二进制**（`zig build` 直接覆写 `zig-out/bin/php-interpreter`，`e21ba239…` 已不在）⇒ **两代文本对读的可能性在我按下构建那一刻就消失了**。这是流程失误，不是被测面缺陷，如实登记：
-> **新纪律**：凡批次要动 `builtin_map`／发射器输入表且验收含"生成码逐枚 diff"判据，**构建前先 `cp zig-out/bin/php-interpreter /tmp/bin_<上代锚>`**；否则该判据自动降级为下面三重替代取证，且必须在工单写明降级。
+★**本批开工前没备份旧二进制**（`zig build` 直接覆写 `zig-out/bin/php-aot`，`e21ba239…` 已不在）⇒ **两代文本对读的可能性在我按下构建那一刻就消失了**。这是流程失误，不是被测面缺陷，如实登记：
+> **新纪律**：凡批次要动 `builtin_map`／发射器输入表且验收含"生成码逐枚 diff"判据，**构建前先 `cp zig-out/bin/php-aot /tmp/bin_<上代锚>`**；否则该判据自动降级为下面三重替代取证，且必须在工单写明降级。
 
 替代三重（全部实测，非推断）：
 1. **源表名集差＝恰 1 枚**：`git show HEAD:src/aot/native_linker.zig` 与本文件同形制抽取（`^\s*\.\{ "name", bi\(`）⇒ `old=386 new=387`、`only_new=[preg_last_error_msg]`、`only_old=[]`。
@@ -6195,7 +6195,7 @@ var reg_18: runtime.Value = runtime.Value.initNull();   // main.zig:62 —— �
 ★四批累计 `SAME→DIFF=0`（零回退），主回归始终 `68/67/1` 无 Fail。新立并登记的缺陷：**F-116**（已闭）、**F-117**（未修，§90.6 定性）、a10 侧证（归 **F-86**/#103）。
 
 ### 91.2 当前代次锚（★一律回读，禁凭记忆拼）
-`zig-out/bin/php-interpreter` ＝ `8b953cb21ed34e96b3245a1b6df7151d`、`src/aot/native_linker.zig` ＝ `45a11243b37a7f844e5c715510ac3a3d`、`src/aot/runtime_lib_template.zig` ＝ `d19aa48a063aa501a16ec79e63a57037`；共享层三枚未变：`parser 70e80f18…`／`ir_generator 1de4fbdb…`／`optimizer 36f354f4…`。
+`zig-out/bin/php-aot` ＝ `8b953cb21ed34e96b3245a1b6df7151d`、`src/aot/native_linker.zig` ＝ `45a11243b37a7f844e5c715510ac3a3d`、`src/aot/runtime_lib_template.zig` ＝ `d19aa48a063aa501a16ec79e63a57037`；共享层三枚未变：`parser 70e80f18…`／`ir_generator 1de4fbdb…`／`optimizer 36f354f4…`。
 git：HEAD 仍 `a5f0de5`；`native_linker.zig` 处于**已 `git add` 未 commit**（`M `），模板是**已暂存＋又有未暂存改动**（`MM`）⇒ **本会话没有做任何提交**，提交须老铁明示。
 冻结资产（现值已核）：PERR 修后快照 `c093_perr_postR186_tmp.tsv` md5 `e80e744b83c1fbe026108651113e888f`（32 行）＝**下一批的修前基线候选**；影子新列 `c010_shadow_newside_r186_tmp.txt` md5 `477d50dee3a195f2fa111e900ec35a8e`（68 行，与 R-185 列同值＝两批皆中性）；门 TERN 基线 `c146_tern_prefix_R187_snapshot_tmp.tsv` md5 `01c7cc7b975b664fdbf26444b6ad9847`（12 臂 `same=4 diff=8`）。
 发射器字节级备份：`/tmp/native_linker_pre_R187_backup.zig`（与当前源同 md5，试验失败可逐字节回退）。
@@ -6398,7 +6398,7 @@ if (!p.has_default and p.type_name != null) {
 | 门 P（全量 85 形） | `diff` 恰等 `v2 i1 i2 f12 f34 d5 d6`，`compile_fail=0`，**`SAME→DIFF=0`** | ✅ `C012P_DONE shapes=85 same=78 diff=7 compile_fail=0 bad_probe=0 ELAPSED=367s`；注册红实测**逐字等于**期望集 `v2 i1 i2 f12 f34 d5 d6`；d 族逐臂＝`d1 SAME d2 SAME d3 SAME d4 SAME d5 DIFF d6 DIFF d7 SAME` ⇒ **F-87 正面两形转绿、反面守卫 d3 绿、F-118/F-119 如期红**。修后表＝`c012_reflection_postR190_tmp.tsv`（md5 `936451c7a061eb69e7322f376bbd428a`），开链前归档表＝`c012_reflection_preR190archived_tmp.tsv`（md5 `ac42b7bcb3573d968e2a0699e08a56f1`，78 形）。★**臂名交集逐臂核销**：78 枚共有臂 `保持 SAME=73 / 保持 DIFF=5`，**转移数为 0**（既无 `SAME→DIFF` 也无 `DIFF→SAME`），新增仅 `d1…d7` ⇒ 本批没有改动任何既有臂语义。★诚实口径：归档表只是"门 P 上一次运行的默认输出"，代次不可考 ⇒ 它作"本轮未动既有臂"的旁证，**不**充当 F-87 修前逐臂基线（缺口见 §94.3 末）。 |
 | 主回归 | `rc=0`＋表自检 `rows=68 uniq=68`＋`PASS=67 SKIP=1`（SKIP 仍为既存那枚 `f004_oop_deep_inheritance_magic.php`＝`PHP_error_exit=255`，PHP 侧自持失败、非 AOT 回退） | ✅ `REGRESSION_RC=0`＋`SELF_CHECK_OK rows=68 uniq=68 total=68`；回归表 `67 PASS + 1 SKIP`（三张 Fail 全 0，报告 `Total 68 / Pass 67 / Fail(Compile) 0 / Fail(Runtime) 0 / Fail(Diff) 0 / Skip 1` 自洽，测试时间 02:02:47）⇒ **#133 表自检上线后第 2 次连跑干净** |
 | 影子 | `changed_rows=0 ∧ col_identical=yes`（vs `477d50de…`） | ✅ `LEG[SHADOW] rc=0 wall=1056s`＋`SHADOWCOL_DONE gen=r190 rows=68 col_md5=477d50dee3a195f2fa111e900ec35a8e base_md5=477d50de…（同值）changed_rows=0 col_identical=yes`；新列已落盘 `c010_shadow_newside_r190_tmp.txt`（68 行，md5 与 r189 列逐字相同）⇒ **纯模板批发射中性＝第 5 枚样本** |
-★**两枚读数不可互替，必须分开读**（本轮实测再次确认）：影子腿本体印的是 `C010_SHADOW_DONE total=68 same=0 diff=68`——那 68 枚 DIFF 是**旧侧**（`/tmp/c010_prefix_backup/php-interpreter.prefix`＝R-2 代前缀二进制）与当代二进制之间的**预期代差**，与本批无关；本批判据只在 **new 侧整列跨代比对**上（`col_identical=yes`）。把 `diff=68` 当"本批漂移 68 枚"＝假警报；把 `same=0` 当"影子坏了"＝同样错。
+★**两枚读数不可互替，必须分开读**（本轮实测再次确认）：影子腿本体印的是 `C010_SHADOW_DONE total=68 same=0 diff=68`——那 68 枚 DIFF 是**旧侧**（`/tmp/c010_prefix_backup/php-aot.prefix`＝R-2 代前缀二进制）与当代二进制之间的**预期代差**，与本批无关；本批判据只在 **new 侧整列跨代比对**上（`col_identical=yes`）。把 `diff=68` 当"本批漂移 68 枚"＝假警报；把 `same=0` 当"影子坏了"＝同样错。
 ★链件＝`fuzzy_scripts_720/tmp/c158_accept_r190_tmp.sh`（派生三腿子集，头注即写"纯模板批不跑 zig build test／发射器邻门"）；链内含两枚**批次类型硬前置**：`nlk` 若变 ⇒ `BATCH_TYPE_FAIL` 拒跑（防把"必漂移"判据误套成"硬中性"），`bin` 若变 ⇒ `BIN_FAIL`。`R190_CHAIN_DONE avail_gib=39 repo_build_residue=0`，`CHAIN_RC=0`，收尾 `pgrep` 无存活 harness。
 ⇒ **R-190（F-87）三腿成立**：门 P 85 形注册红恰等 7 枚＋78 枚共有臂零转移＋主回归 `68/67/1`＋影子硬中性。
 
@@ -6638,7 +6638,7 @@ try D5_meta.addMethod(.{ .name = "m", … .param_names = &[_][]const u8{"a", "b"
 ```
 ⇒ 嫌疑不在表达式，而在**装填/读回的一环**：`getParameters` 里 `_ = dv.retain(); setProperty("__default_value", dv)`，`getDefaultValue()` 再 `getPropertyDirect(...) + retain + return`。下一步**别改逻辑先加印迹**：分别打出①`ClassMethod.param_defaults[i]` 存进来时的 tag/raw、②`setProperty` 之后从对象里直读的值，两处一比就能判定是"存进去就是 float 形"还是"读回时丢了 tag"。（★教训重复出现：**从生成码反查发射分支**这次好使，这次要靠**印迹**，别再靠读码猜。）
 ### 99.3 ★★工具级新发现（会影响每一条链）：**同样源码重建出的二进制 md5 会变**
-回退后源码四枚 md5 与 R-19y 逐字相同，但 `zig build` 产出的 `php-interpreter` md5 从 `8b953cb2…` 变成 `a8a323bf…`。build 命令行里可见 `--seed 0x…`（每次不同）⇒ **本项目的二进制不是逐字节可复现产物**。
+回退后源码四枚 md5 与 R-19y 逐字相同，但 `zig build` 产出的 `php-aot` md5 从 `8b953cb2…` 变成 `a8a323bf…`。build 命令行里可见 `--seed 0x…`（每次不同）⇒ **本项目的二进制不是逐字节可复现产物**。
 ⇒ 直接后果：链头的 `EXPECT_BIN=<md5>` 断言在"任何一次无害重建"之后都会**假红**（把等价代次判成换代），这正是 #112 要把代次断言换成**源码 md5 五/六元组**的实证补强。本轮已按源码 md5 判代次（未中招），但 c070／c122 里的 `EXPECT_BIN` 仍需在下次动链前改掉。
 ### 99.4 状态：F-118 **回到待排**（规格仍在 #134），F-118a 的"能编译≠对"这次由门 P 臂 d5 抓住；F-119／F-122 仍等老铁裁决。
 
@@ -6706,7 +6706,7 @@ try D5_meta.addMethod(.{ .name = "m", … .param_names = &[_][]const u8{"a", "b"
 
 ### 100.6 68/68 漂移的**归因**（不用"预期漂移"当免检结论）
 - **分母普查**（`c181`）：语料 68 枚里 `files_with_method_having_params=68` ⇒ 每一枚都至少有一枚带形参的类方法，而本批改动对**任何**带形参方法都新增两个 `blk_pdef_*` 块 ⇒ 68 全漂是**算术上的必然**，不是异常。
-- **两代逐行对照**（`c184`，OLD＝`/tmp/php-interpreter_pre_R191b_backup.bin`＝本批前一代，只差这一处发射形态）：先把每条跨行的 `addMethod(.{ … });` **折回一行**再 diff，得
+- **两代逐行对照**（`c184`，OLD＝`/tmp/php-aot_pre_R191b_backup.bin`＝本批前一代，只差这一处发射形态）：先把每条跨行的 `addMethod(.{ … });` **折回一行**再 diff，得
   `f067_min_repro lines=6840->6840 addmethod_stmts=4->4 changed_lines=2 UNEXPECTED=0`
   `f110_…（语料最大枚） lines=84285->84285 addmethod_stmts=21->21 changed_lines=32 UNEXPECTED=0`
   ⇒ **语句条数与总行数完全不变**，只有含 `param_default` 的 `addMethod` 语句本身变了（16 枚语句 ×2 行＝32）。**零第三方改动**。
@@ -7078,14 +7078,14 @@ AOT 修前＝**六面全静默给 `0`／`0.0`**（值错＋诊断缺失双缺口
 ### 106.4 读数（本批已实测）
 - 门 CTB（c226，14 臂，`--no-debug-info`）：修前快照 `36a09e8ae6d274be77124fe543db175c`（5 same/9 diff）→ 修后 `c226_ctb_postfixB14_R197_tmp.tsv` **14/14 SAME**；逐臂 join `inter=14`，**9 枚 DIFF→SAME**（c1…c7、g5、g6），**SAME→DIFF=0**。
 - 独立探针 c220／c227／c228／c229／c230／c231／c232 逐字 SAME（c228/c229 的 typed/untyped 与 2×2 矩阵、c230 的堆局部/调用结果、c232 的 finally）。
-- 档位：全部与主回归同档（裸 `--compile --no-debug-info`）；`--optimize=release-fast` 属另一枚 F-93，禁混测（门头 `tier=` 字段）。
+- 档位：全部与主回归同档（裸 `--no-debug-info`）；`--optimize=release-fast` 属另一枚 F-93，禁混测（门头 `tier=` 字段）。
 
 ### 106.5 代次与影子预置
 | 侧 | nlk | opt | tpl | 二进制 |
 |---|---|---|---|---|
-| 修前（R-196） | `0d598ff8…` | `36f354f4…` | `fda7f3ee…` | `/tmp/f132_bins/php-interpreter.prefix`（c232 复现 `fin=` 空，md5 `a919798b…`） |
-| 修后①＋②（postfix） | `bcaf4e3b…` | `50c5fa36…` | `fda7f3ee…` | `/tmp/f132_bins/php-interpreter.postfix`（md5 `82194f5b…`）；★该态已由老铁提交为 `05c9318`（2026-10-20 14:27） |
-| **修后①＋②＋③（leakfix2，最终）** | **`9fba50b9…`** | `50c5fa36…` | `fda7f3ee…` | `/tmp/f132_bins/php-interpreter.leakfix2`（md5 `21b70365…`）；③ 仅改 `native_linker.zig`（+13/−2，**未提交**） |
+| 修前（R-196） | `0d598ff8…` | `36f354f4…` | `fda7f3ee…` | `/tmp/f132_bins/php-aot.prefix`（c232 复现 `fin=` 空，md5 `a919798b…`） |
+| 修后①＋②（postfix） | `bcaf4e3b…` | `50c5fa36…` | `fda7f3ee…` | `/tmp/f132_bins/php-aot.postfix`（md5 `82194f5b…`）；★该态已由老铁提交为 `05c9318`（2026-10-20 14:27） |
+| **修后①＋②＋③（leakfix2，最终）** | **`9fba50b9…`** | `50c5fa36…` | `fda7f3ee…` | `/tmp/f132_bins/php-aot.leakfix2`（md5 `21b70365…`）；③ 仅改 `native_linker.zig`（+13/−2，**未提交**） |
 
 其余三源（ir `1fb6b01f…`／irg `a5751960…`／parser `70e80f18…`／analysis `631e2b4f…`）三代相同。★二进制 md5 不作代次身份：同一源码重建得到 `665f23da…` ≠ 存档 `82194f5b…`，行为逐字相同。
 
@@ -7137,7 +7137,7 @@ AOT 修前＝**六面全静默给 `0`／`0.0`**（值错＋诊断缺失双缺口
 | **F-133**（新立） | c234：每次调用都抛异常 | N=1M RSS：prefix 667,025,408／postfix 666,992,640／leakfix2 667,025,408 | **三代同量级 ⇒ 既存、与 F-132 无关**；本轮不修，登记待排 |
 | typed 形参所有权 | c242：`function f(string $s)`，调用方传 `str_repeat(...)` | RSS 250k 29,097,984 → 1M 107,118,592 ＝ **≈104 B／调用**；prefix 即存在 | 既存泄漏（形参未被 cleanup 集合覆盖），本轮不修 |
 | `through_ref` 保守豁免 | store 的写穿路径不在本轮释放 | 未测 | 口径保守（可能仍漏），待专门定价后再收 |
-| `--optimize=release-fast` | 本批全部读数均在默认档 `--compile --no-debug-info` | — | F-93 禁混测，不属本批 |
+| `--optimize=release-fast` | 本批全部读数均在默认档 `--no-debug-info` | — | F-93 禁混测，不属本批 |
 
 ## 107. R-198（F-133 闭环）：异常路径「每调用泄漏」＝模板侧 6 类 ＋ 发射器侧 7 类自有引用未回收
 
@@ -7868,7 +7868,7 @@ AOT 的可选参补齐实际散落在**三处**：① IR 手工补齐 switch（`
 ### 121.5 影子方法论（本轮新增）
 - 影子表先算 **new 侧整列**（`c010_shadow_col_extract`），old 侧是 2026-10-13 的前缀二进制，跨代比较**禁止**用它。
 - 漂移归因不能只靠名称回代（有守卫块时回代后 md5 不等）：正解是**造代次相符的发射器二进制**（回退本次 R-212 的 5 个 hunks、保留模板）再逐文件 diff；归一判据必须由设计决定并写明，且要求 100% 文件成立。
-- ★`fuzzy_scripts_720/tmp/c121_supa_tmp.tsv`（2026-10-22 00:13）是**无效基线**：其 AOT_BIN 被 zsh 整串吞入（`rc=127 timeout: failed to run command 'zig-out/bin/php-interpreter TSV_OUT=…'`）⇒ 全臂 COMPILE_FAIL。SUPA 的合法参照是 `c121_supa_R183_tmp.tsv` / `c121_supa_postfix_R181f107_snapshot_tmp.tsv`（两者与该轮逐臂一致）。
+- ★`fuzzy_scripts_720/tmp/c121_supa_tmp.tsv`（2026-10-22 00:13）是**无效基线**：其 AOT_BIN 被 zsh 整串吞入（`rc=127 timeout: failed to run command 'zig-out/bin/php-aot TSV_OUT=…'`）⇒ 全臂 COMPILE_FAIL。SUPA 的合法参照是 `c121_supa_R183_tmp.tsv` / `c121_supa_postfix_R181f107_snapshot_tmp.tsv`（两者与该轮逐臂一致）。
 
 ### 121.6 登记 / 边界
 - **F-86 关闭**；**F-86-b 新立（P2）**：coalesce 语境的**元素读**两类残面——①string 基非数字键 `$s['k'] ?? d` 返回首字符（静默错值）②非数组基（int 等）多打 `Trying to access array offset on <type>`（太吵）。修法需模板 `php_array_get_coalesce`（isset 语义：ArrayAccess 走 offsetExists、string 数字键保留、非数组基 null）＋发射侧换名，属独立批。
@@ -7981,7 +7981,7 @@ AOT 的可选参补齐实际散落在**三处**：① IR 手工补齐 switch（`
 ### 124.3 ★R-214 误判更正（必须留痕）
 R-214 曾把“归因里出现 setSourceLocation/PHI/调用行等非局部增删”判为**异常路由引发发射抖动**并整段回退。R-216 受控复现（只加路由建 A、回退建 B，静默后对同一文件取两份 main.zig）证明：
 - 逐行 `diff -u` 报 18,776 行变化，但**多重集判据**下 `new-old` 只多 **5,780 行、少 0 行、UNEXPECTED=0** ⇒ 纯新增；
-- 上次的“抖动”是**测量污染**：归因脚本仍在跑时我修改源码并 `zig build` 重建了 `zig-out/bin/php-interpreter`，old/new 两侧混入了不同二进制。
+- 上次的“抖动”是**测量污染**：归因脚本仍在跑时我修改源码并 `zig build` 重建了 `zig-out/bin/php-aot`，old/new 两侧混入了不同二进制。
 - 教训已写入规则 r112（改版）：**批次运行期间禁止编辑源码/重建**；发射器批的判据用多重集而不是逐行 diff。
 
 ### 124.4 读数（实测）
@@ -12070,7 +12070,7 @@ C 语义打底：精度 P＝**有效数字位数**（默认 6；`%.0g` 视作 1�
 
 ### 226.2 根因（IR + 生成码双证，w1）
 
-IR（`--compile --emit-ir`）：
+IR（`--emit-ir`）：
 ```
 if_else_4:  … eq(i%2,0) … br %19, if_then_6, while_cond_0
 if_then_6:  … eq(i%4,0) … br %24, while_cond_0, if_merge_9      ← 嵌套 if 的 then 边直指循环头
@@ -12563,7 +12563,7 @@ PHP 8.5.8 实测口径：纯 enum ⇒ **返回 false**（不抛错，last_error=
 - 动态判定开销（同体对照 `return $i`，N=3M）：无判定 131.72ns/call vs 判定 139.32ns/call ⇒ **+7.60ns/call（+5.8%）**
 - 判定分支指令级形态：一次 `php_check_return_type` 调用 → 声明串判空 → mixed 组件扫描 → `isNull` → 类型名取 → `eql` 字串精确比较（主成本）→ 命中直返；全部判定为无分支预测的线性字串比较
 
-**strict 通道**：parser 记录（`strict_types` 字段，parseDeclare 值节点 literal_int==1）→ AOTCompiler.setStrictTypes → `IR.Module.strict_types` → nlk 挂载 → 生成码第五参字面量。**双编译支**都要接（main.zig:809 单文件支 + multi_file_compiler.zig:234——单文件 --compile 不走 multi_file，此处踩过一次 DBG 定位）。
+**strict 通道**：parser 记录（`strict_types` 字段，parseDeclare 值节点 literal_int==1）→ AOTCompiler.setStrictTypes → `IR.Module.strict_types` → nlk 挂载 → 生成码第五参字面量。**双编译支**都要接（main.zig:809 单文件支 + multi_file_compiler.zig:234——单文件 不走 multi_file，此处踩过一次 DBG 定位）。
 
 **门翻转读数**：V 族 c021 翻转前 26/29（v26=F-35 红）→ 翻转后 **27/29**（v26 转绿，措辞逐字 SAME；v24/v25 维持 SAME 未破）⇒ 门判据无需改动。
 
@@ -13013,7 +13013,7 @@ PHP 8.5.8 实测口径：纯 enum ⇒ **返回 false**（不抛错，last_error=
 - `timeout 600 zig build` rc=0（模板改动另以真编 AOT 产物逐族验证）。
 - 族探针全绿：sort 13 行全等（含 TypeError 校验文案）；preg 4 枚 SAME；array 32 枚归一化 SAME（嵌套缩进 §七.4）；serial/url 9 枚 SAME；sprintf+math 18 枚 SAME（4 行浮点末位微差 §七.6）；④⑤⑥ 综合探针 21 行全等（CI 折叠/`select` 摘除/ZPP 9 形）。
 - 41 格面板复跑：**35 SAME + 2 翻红治愈**（`rsort_direct` 全等、`sort_na` 仅剩 `object(P)#0/#1` 编号差，既有）+ 6 DIFF 全部既有解释（§七.5 栈帧 ×4、§七.7 时间戳 ×1、并行会话在途 `php_uasort` 中间态 ×1，git diff hunks 佐证非本批引入）。
-- 实测命令与探针：`/tmp/aot_census/probe_s3_*.php`、`probe_s456.php`、`panel_one.sh`（`--compile --output=/tmp/aot_census/aot_compile_<name>`，PHP ≤10s 对照，产物已清场）。
+- 实测命令与探针：`/tmp/aot_census/probe_s3_*.php`、`probe_s456.php`、`panel_one.sh`（`--output=/tmp/aot_census/aot_compile_<name>`，PHP ≤10s 对照，产物已清场）。
 
 ## 246. 批次十七：剩余 A 类 206 枚四批收官 + `...` 展开命名实参通道（2026-11-06）
 

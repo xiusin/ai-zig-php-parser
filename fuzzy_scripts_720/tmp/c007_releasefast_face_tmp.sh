@@ -1,7 +1,7 @@
 #!/bin/bash
 # CODEGEN-007 release-fast 档语料面 sweep（任务 #94，只读、非门控、零源码改动）
 #
-# 唯一差异变量：--optimize=release-fast（其余 flags 与登记的默认档基线 `--compile --no-debug-info` 全等）
+# 唯一差异变量：--optimize=release-fast（其余 flags 与登记的默认档基线 `--no-debug-info` 全等）
 #   ⇒ 该变量在默认档之上只翻转 IR pass 集合（optimizer.zig getPassConfig 的 function_inlining），
 #     而 -O 链接档位对 >200KB 的 main.zig 本已被 native_linker.zig 的尺寸规则抬到 ReleaseFast。
 # 每脚本双判据：
@@ -14,7 +14,7 @@ cd /Users/wangjianjun/products/parser || exit 1
 
 PASS_DIR="fuzzy_scripts_720/pass"
 BASELINE="fuzzy_scripts_720/baseline_main_zig_md5.tsv"
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP_BIN="/opt/homebrew/bin/php"
 WORK="/tmp/c007_rf_work"
 TSV="fuzzy_scripts_720/tmp/c007_rf_face_tmp.tsv"
@@ -28,7 +28,7 @@ mkdir -p "$WORK"
   echo "native_linker=$(md5 -q src/aot/native_linker.zig)/$(wc -l < src/aot/native_linker.zig | tr -d ' ')"
   echo "ir_generator=$(md5 -q src/aot/ir_generator.zig)"
   echo "optimizer=$(md5 -q src/aot/optimizer.zig)"
-  echo "flags=--compile --no-debug-info --optimize=release-fast"
+  echo "flags=--no-debug-info --optimize=release-fast"
 } > "$HDR"
 
 > "$TSV"
@@ -76,7 +76,7 @@ for f in "$PASS_DIR"/*.php; do
 
   c_err="$WORK/${name}.cerr"
   out_bin="$WORK/aot_compile_${name}"
-  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --compile --no-debug-info --optimize=release-fast \
+  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --no-debug-info --optimize=release-fast \
     --output="$out_bin" "$f" >"$c_err" 2>&1
   c_rc=$?
   tdir=$(awk '/preserved/ {print $NF; exit}' "$c_err")

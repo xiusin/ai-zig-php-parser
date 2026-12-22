@@ -19,7 +19,7 @@
 #     本门判的仍是**与大小写无关的文法位宽容**（同位换瞎词），故形集与判据在 R-2/R-3 后代次依旧有效。
 set -u
 cd "$(dirname "$0")/../.." || exit 1
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP="/opt/homebrew/bin/php"
 OUT="fuzzy_scripts_720/tmp/c010_noface_tolerance_tmp.tsv"
 # 冒烟通道：ONLY=n_do,n_else 只跑列出形，且**改写 smoke 专用 TSV** ⇒ 绝不覆盖全量读数
@@ -81,7 +81,7 @@ while IFS='|' read -r sid stpl; do
   timeout 10 "$PHP" "$SRC" >"$T/$sid.php.out" 2>&1; prc=$?
   php_n=$(norm < "$T/$sid.php.out" | tr '\n' '|')
 
-  timeout 120 "$BIN" --compile --output="$T/aot_compile_c010h2_${sid}_tmp" "$SRC" >"$T/$sid.clog" 2>&1
+  timeout 120 "$BIN" --output="$T/aot_compile_c010h2_${sid}_tmp" "$SRC" >"$T/$sid.clog" 2>&1
   php_err=0
   if [ "$prc" != 0 ] || grep -qE 'Parse error|syntax error|Fatal error' "$T/$sid.php.out"; then php_err=1; fi
   if [ ! -x "$T/aot_compile_c010h2_${sid}_tmp" ]; then

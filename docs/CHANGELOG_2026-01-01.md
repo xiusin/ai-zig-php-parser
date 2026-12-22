@@ -31,10 +31,10 @@ obj.method();
 **使用方法:**
 ```bash
 # PHP 风格 (默认)
-./zig-out/bin/php-interpreter script.php
+./zig-out/bin/php-aot script.php
 
 # Go 风格
-./zig-out/bin/php-interpreter --syntax=go script.php
+./zig-out/bin/php-aot --syntax=go script.php
 ```
 
 **注意:** 不允许在同一个文件中混用两种风格。

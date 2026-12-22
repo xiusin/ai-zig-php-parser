@@ -25,7 +25,7 @@
 #              SKIP_LAYER_B=1 只跑层 A（层 A 秒级，层 B 十分钟级）
 cd /Users/wangjianjun/products/parser || exit 1
 
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP_BIN="/opt/homebrew/bin/php"
 SRC_DIR="fuzzy_scripts_720/pass"
 TMP_DIR="fuzzy_scripts_720/tmp"
@@ -72,7 +72,7 @@ for n in $names; do
   # 逐臂记账（#100 缺陷 1 的教训：一臂失败禁止连坐同形其余臂）；bash 3.2 ⇒ eval/间接展开代替关联数组
   bad_base=0; bad_r1=0; bad_r2=0; bad_r3=0; bad_r4=0
   for arm in base r1 r2 r3 r4; do
-    ZIGPHP_AOT_KEEP_TEMP=0 timeout 300 "$BIN" --compile --no-debug-info --no-link $(fl_for "$arm") \
+    ZIGPHP_AOT_KEEP_TEMP=0 timeout 300 "$BIN" --no-debug-info --no-link $(fl_for "$arm") \
       --output="$WORK1/aot_compile_${n}_${arm}" \
       --emit-ir="$WORK1/ir_${n}_${arm}.txt" --dump-zig-path="$WORK1/zig_${n}_${arm}.txt" \
       "$src" >"$WORK1/${n}_${arm}.cerr" 2>&1
@@ -147,7 +147,7 @@ for n in $BNAMES; do
   gens=""; g_r1=""; g_r2=""; g_r3=""; g_r4=""
   for arm in r1 r2 r3 r4; do
     out="$WORK2/aot_compile_${n}_${arm}"; cerr="$WORK2/${n}_${arm}.cerr"
-    ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --compile --no-debug-info $(fl_for "$arm") --output="$out" "$f" >"$cerr" 2>&1
+    ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --no-debug-info $(fl_for "$arm") --output="$out" "$f" >"$cerr" 2>&1
     c_rc=$?
     tdir=$(awk '/preserved/ {print $NF; exit}' "$cerr")
     gen="NOTEMP"

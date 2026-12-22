@@ -5,13 +5,13 @@
 **性质**: 编译前端（`src/compiler/lexer.zig` + `src/compiler/keyword_lookup.zig`）⇒ **跨模式共享**：AOT 与字节码/解释器模式走同一 `lexIdentifier`；本轮按宪法 §五**只归因不修复**，且已实测两模式的结局同族（见 §2.2）
 **状态**: **R-2 批 + §8 七枚缺陷中六枚已修复（2026-10-07）＋ R-3 批（替代语法严格闭合，2026-10-09）＋ R-5 批（`switch` 臂表位严格化 = §7-15c 面孔 A，2026-10-09 任务 #127）已落地并全链验收绿，#3 goto 已由 R-125 降级批关闭（2026-10-11，§3.9，门 D8 `defect_red=0`）与面 B/C（待裁决；2026-10-09 任务 #126 由永久侧门 K 取证收口 ⇒ 量化为 4 枚 `OVER_ACCEPT`（面 A，**已由 R-5 收掉**）+ 5 枚 `AOT_ONLY_RED`（面 B）+ `default` 臂位次缺失（面 C），面 B/C 已另立 [AOT-CODEGEN-011](AOT-CODEGEN-011-switch-case-semicolon-terminator-and-default-arm-position.md)，落地仍待 D-1…D-4 裁决），📦 R-3 + R-5 两批**均未提交**（git 实测 `--porcelain` = 14 枚 M（已入库但被本两批改到）+ 16 枚 ??（新建资产），`git diff --numstat HEAD -- src/` = **+81/−6** ⇒ 该 diff 同时含 R-3 的 +64/−6 与 R-5 的 +17/−0，**提交消息必须点名两批**；HEAD 现为 `f9432e2`，其祖先 `73f4d6b` 已把 R-2 代次门资产入库 ⇒ M 项≠未入库资产，勿混判）**：R-2/R-2b/R-4 + 名位容忍支（已由老铁 `b92f206` 入库）＋ §8 #1/#2/#5（R123）＋ §8 #4/#6/#7（R124，调用解析序 + iterable + 消息渲染）全部落地并验收 —— 终态实测：门 H **face=0**（79 形全绿，原 59 红）+ **inverse_face=0**（反例组 21 形全绿，原 15 红）+ **confounded=1**（余 k_goto=#3）+ probe_compile_fail=0；门 E/F/G 全绿且守卫臂零越界；门 H2 **`over_accept` 14→12**（R-3 批把关闭标记位 2 枚收为同拒，其余 12 枚仍待裁决，见 §3.6）；门 I `aot_same=19` 且 tree/bc 读数逐项不变（D-2 分叉达成）；影子 68 语料 `main.zig` md5 **68/68 一致**；主回归 **Pass 67 / Skip 1** 保持。**R-3 批（门 J P1）验收 = 门 J v3 29 形 `same=19 over_accept=0 both_reject=10 aot_only_red=0 run_red=0` + 本代次实测过的九腿全绿（门 E/F/G/H/H2/I/D8 + 影子门 + 官方主回归，逐腿读数见 §3.6「R-3 批落地实测」），链耗时实测 56m33s。R-5 批（面孔 A）验收 = 门 K `over_accept` 4→0 且硬守卫列 `aot_only_red` 恒 5／`diff_php_ok` 恒 1（面 B/C 零扰动）+ 新建永久侧门 L 23 形 `same=10 over_accept=0 aot_only_red=0`（并把 R-3 漏网形 `l_alt_semi_arm` 一并收掉）+ 其余八腿（J/D8/E/F/G/H/H2/I）与影子逐行 `diff_rows=0` + 主回归 Pass 67/Skip 1，十腿读数见 §3.8 与 §6「R-5 批落地后实测读数」，链耗时实测 56m24s**（R-2 代二进制 `b416d3fbceed199b186676619043bcc5`｜R-3 代二进制 `81f8a55a989f9a793fec2f75c32fd37d`｜R-5 代二进制 `6939cd2e891f20aef590de2585b15681`｜**R-125 goto 降级代二进制 `5c436e9e48e816e666c8996f29d18138`（含 R-3/R-5 合并态），链 V 验收 = 门 D8 `defect_red=0 guard_same=14` + 门 H `face=0 noface=79 confounded=0 inverse_face=0`（k_goto 的 CONFOUNDED 亦清零）+ 影子 68/68 + 主回归 Pass 67/Skip 1，读数见 §3.9**｜**R-126 配对下沉代二进制 `85b51931d0f5b79f2d681e1481a1ff3e`，链 VI 同口径全绿（函数体/块内 goto 循环解除登记，f1/f2/f3 探针全绿），读数见 §3.9**）
 **发现日期**: 2026-10-07（任务 #117 收窄「解释器模式 `var_export(静态属性)` panic」时顺带实测；非 AOT-RUNTIME-002 家族，故另立本单）
-**触发档**: 默认档（`--compile --no-debug-info`），无需抬档
+**触发档**: 默认档（`--no-debug-info`），无需抬档
 
 **代次锚点（本轮实测，非记忆）**
 
 | 资产 | md5 | 行数 |
 |---|---|---|
-| `zig-out/bin/php-interpreter` | `1f15e4ce9b5c9cdaaef7cabf5efb9c76` | — |
+| `zig-out/bin/php-aot` | `1f15e4ce9b5c9cdaaef7cabf5efb9c76` | — |
 | `src/compiler/lexer.zig` | `21f02e926ee28c7354aa92507136074d` | 530 |
 | `src/compiler/keyword_lookup.zig` | `b8832bef829d3e0c11c4e249700bfddd` | 118（关键字条目 87 枚，`grep -c '^    \.{ '` 实测） |
 | `src/compiler/parser.zig` | `5995c1e75c55a2c5581e875406113f14` | 4131（任务 #119 代次刷新） |
@@ -33,7 +33,7 @@
 
 | 资产 | md5 | 说明 |
 |---|---|---|
-| `zig-out/bin/php-interpreter`（落地下） | `a71d97d7bef21bbcc853424cd320498f` | 修复前冻结二进制 `1f15e4ce…` 已备份 `/tmp/c010_prefix_backup/` |
+| `zig-out/bin/php-aot`（落地下） | `a71d97d7bef21bbcc853424cd320498f` | 修复前冻结二进制 `1f15e4ce…` 已备份 `/tmp/c010_prefix_backup/` |
 | `src/compiler/keyword_lookup.zig` | `ef70993a7caac6deb9b2e5a23bf7d143` | 186 行：87 枚键抽出为 `raw_entries` 单一事实源 + `max_key_len`（R-4）+ `lookupIgnoreCase`（R-2）+ 4 枚单测（含 87 键 × 3 拼写穷举） |
 | `src/compiler/lexer.zig` | `e3dd4191a1c3dfdf816b5873b4c60e5f` | `case_insensitive_keywords` 旗标字段 + `lexIdentifier` 双路（旗标关 = 原路径逐字节） |
 | `src/compiler/parser.zig` | `14ac64ca90d1d95a46ace93f10b4c4e2` | 4208 行：`initWithModeInsensitive` + `isToleratedNameTag`/`eatNameIdentifier` + `isAotExtendedKeywordIdentifierTag`（6 枚）+ 15 处名位容忍支 + instanceof/类型位扩展 + `parsePrimaryType` 规范小写 intern |
@@ -418,7 +418,7 @@ ELAPSED=44s
 - **开口头与关闭标记在两处独立计数上必须成对**（720 三目录 0/0、`fuzzy_scripts` 5/5）⇒ 该对称性同时**自证扫描器**（旧语料 5 枚 = `for`×2、`while`×2、`foreach`×1，行号 `:46/:53`、`:16/:92`、`:37`，与 v1 扫描器漏跳空白时的 `alt_syntax_headers=0` 读数是**同一脚本两版**，v1 结果作废）。
 - ⇒ 结论按判据 4 拆分：**「语料内」暴露面 = 0**（冻结基线对本面零保护力，正例/负例都不会被官方回归抓到）；**「机制可达」= 完全可达**（任何用 `endif;` 风格书写的现网脚本即命中正例面，写错闭合即命中 OVER_ACCEPT 面）。
 
-**语料外交叉实测（真实脚本，非最小探针，2026-10-08）**：`fuzzy_scripts/test_006_loops_for.php` / `test_007_loops_while.php` / `test_008_loops_foreach.php`（含上述 5 枚替代语法构造）逐枚 `--compile --no-debug-info` + 运行，与 `/opt/homebrew/bin/php` 真值 `diff` ⇒ **3/3 SAME**（输出行数 40 / 37 / 43，`php_rc=0 aot_rc=0`，`residue=0`）⇒ 正例面在**大脚本真实语境**（循环变量、多轮迭代、键值 foreach）下同样成立，不只是 16 枚最小形。
+**语料外交叉实测（真实脚本，非最小探针，2026-10-08）**：`fuzzy_scripts/test_006_loops_for.php` / `test_007_loops_while.php` / `test_008_loops_foreach.php`（含上述 5 枚替代语法构造）逐枚 `--no-debug-info` + 运行，与 `/opt/homebrew/bin/php` 真值 `diff` ⇒ **3/3 SAME**（输出行数 40 / 37 / 43，`php_rc=0 aot_rc=0`，`residue=0`）⇒ 正例面在**大脚本真实语境**（循环变量、多轮迭代、键值 foreach）下同样成立，不只是 16 枚最小形。
 
 **跨 run 复证（第二轮，2026-10-08，本会话）**：同代次四枚 md5 全等（`compiler_md5=5beb1591018e6092ffc0ab0446344eee`、`lexer_md5=e3dd4191a1c3dfdf816b5873b4c60e5f`、`keyword_lookup_md5=ef70993a7caac6deb9b2e5a23bf7d143`、`parser_md5=e3987a361d1db45bc3eadefc7afa249e`）⇒ 门 J 汇总列与首轮登记**逐项等值**：`shapes=23 same=16 diff=0 over_accept=5 both_reject=2 aot_only_red=0 run_red=0 both_err_diff=0 repo_build_residue=0`。逐形表的等值用 **md5 决定性校验**取证（不靠人工比对）：本轮表 md5 `6d4dc390aef69c916ed1fa171b5f8aaa`，把唯一变动行 `ELAPSED=76s` 归一回 `77s` 后 md5 **= 登记值 `8b208dd0b9123c5f6bc8ee306cda5360`** ⇒ **33 行（含 8 行表头 + 23 形数据 + 耗时 + 汇总）除耗时行外逐字节全等**，5 枚 `OVER_ACCEPT` 的 `php_norm`/`aot_log` 双列原文亦逐字符一致。真实语料 3 枚复跑 ⇒ 行数 **40 / 37 / 43** 全等且 `cmp` 逐字节 SAME。⇒ **本门已可作守卫门使用**（两枚硬守卫列 `aot_only_red`、`run_red` 两轮均为 0，任何转正即真回归）。
 
@@ -441,7 +441,7 @@ ELAPSED=44s
 **R-3 批落地实测（2026-10-09，老铁裁决＝「A 旗标门控，只改 AOT」+「只做 CODEGEN-010 门 J P1」）**
 > 批次号「R-3」＝本单第 3 个修复批次，**与 §5 的路线 `R-3`（发射期静默金丝雀）无关**（后者仍未启动）；消歧全文见 §5 开头「★ 编号消歧」。
 
-代次戳：`parser.zig` md5 `5ad452fe4bc250b4732cbb3a2827b28a` / **4288 行**（落地前 `e3987a36…` / 4230 行）；`lexer.zig` `e3dd4191…`、`keyword_lookup.zig` `ef70993a…` **未动一行**；二进制 `zig-out/bin/php-interpreter` md5 `81f8a55a989f9a793fec2f75c32fd37d`（`timeout 600 zig build` → `rc=0`）。
+代次戳：`parser.zig` md5 `5ad452fe4bc250b4732cbb3a2827b28a` / **4288 行**（落地前 `e3987a36…` / 4230 行）；`lexer.zig` `e3dd4191…`、`keyword_lookup.zig` `ef70993a…` **未动一行**；二进制 `zig-out/bin/php-aot` md5 `81f8a55a989f9a793fec2f75c32fd37d`（`timeout 600 zig build` → `rc=0`）。
 
 改动面 = **一枚旗标 + 七处判定**，全部只在 `strict_alt_closers == true` 时生效（新→旧锚点，旧行号即本小节前文表格的读码锚点）：
 
@@ -465,7 +465,7 @@ C010J_DONE shapes=29 same=19 diff=0 over_accept=0 both_reject=10 aot_only_red=0 
 - **改动 5 的落地前置实测**（`case` 前裸语句，四形含花括号对照）：PHP 全部 `Parse error … expecting "endswitch" or "case" or "default"` ⇒ 新增的 `break` 与 PHP 同向，非新造拒绝；`n_switch_stmt_before_case_alt` 实测 `BOTH_REJECT`。
 - **消息面残差（P2 未收口）**：10 枚 `BOTH_REJECT` 里 **6 枚** AOT 原文与 PHP 同词族（`unexpected end of file, expecting "endif"`／`expecting "endwhile"`／`expecting "endswitch"`／`unexpected token "endwhile", expecting "endif"`／`unexpected token "echo", expecting "endswitch"`），另 **4 枚**（`n_endif_alone`、`n_colon_brace_mix`、`n_double_endif`、`n_else_no_endif`）仍是通用句 `Unexpected token in expression` ⇒ 走的是另一条报错支、不经 `tagToExpected`。**本门判据只比接受/拒绝边界**（与 H2 同源），消息措辞不入判据。
 
-**真实语料复跑（新代次，非最小探针）**：`fuzzy_scripts/test_006_loops_for.php` / `test_007_loops_while.php` / `test_008_loops_foreach.php` 逐枚 `--compile --no-debug-info --output=/tmp/aot_compile_*` + 运行 ⇒ **3/3 `cmp` 逐字节 SAME**，行数 **40 / 37 / 43** 全等、`php_rc=0 aot_rc=0`，产物与临时目录已删、`git status` 语料目录净空 ⇒ 正例面（含 5 枚替代语法构造的大脚本）在严格档下零误拒。
+**真实语料复跑（新代次，非最小探针）**：`fuzzy_scripts/test_006_loops_for.php` / `test_007_loops_while.php` / `test_008_loops_foreach.php` 逐枚 `--no-debug-info --output=/tmp/aot_compile_*` + 运行 ⇒ **3/3 `cmp` 逐字节 SAME**，行数 **40 / 37 / 43** 全等、`php_rc=0 aot_rc=0`，产物与临时目录已删、`git status` 语料目录净空 ⇒ 正例面（含 5 枚替代语法构造的大脚本）在严格档下零误拒。
 
 **分叉的源码级取证（D-2 裁决口径的硬证据，`grep` 全仓 `Parser.init*`）**：置位点只有 `initWithModeInsensitive`（`:70-77`），而它的调用点只有 **2 枚且都是 AOT 入口** —— `src/main.zig:726`（单文件 AOT）与 `src/aot/multi_file_compiler.zig:203`（多文件 AOT）。其余 5 枚构造点 **旗标恒为 `false`** ⇒ 逐字节等价于落地前：`src/main.zig:508`（`initWithMode`，tree/bytecode/fast 解释执行）、`src/runtime/vm.zig:1441`、`src/runtime/vm.zig:9576`、`src/compiler/root.zig:133`（`Parser.init`，只被 `src/aot/test_control_flow_ir.zig:64` 与 root 内部 `:179` 用）、`initWithModeAndHooks`（全仓零调用）。`src/aot/compiler.zig:906` 只接收外部 AST，不自建 Parser。
 
@@ -718,7 +718,7 @@ C010K_DONE shapes=24 same=8 over_accept=4 diff_php_ok=1 both_reject=6 aot_only_r
 
 | 资产 | md5 |
 |---|---|
-| `zig-out/bin/php-interpreter` | `6939cd2e891f20aef590de2585b15681`（R-3 批为 `81f8a55a…`） |
+| `zig-out/bin/php-aot` | `6939cd2e891f20aef590de2585b15681`（R-3 批为 `81f8a55a…`） |
 | `src/compiler/parser.zig` | `1eab26c068b13b9f904d2f432464d852`（R-3 批为 `5ad452fe…`） |
 | `src/compiler/lexer.zig` / `keyword_lookup.zig` | `e3dd4191a1c3dfdf816b5873b4c60e5f` / `ef70993a7caac6deb9b2e5a23bf7d143`（**与 R-3 批全等 ⇒ 本批零触碰前端词法**） |
 | `git HEAD` | `f9432e2`（R-2 六枚修复源码已入库于 `0652130`；**本批 + 文档 + 门资产均未提交**） |
@@ -1186,7 +1186,7 @@ timeout 300 bash fuzzy_scripts_720/tmp/c010l_switch_armslot_gate_tmp.sh
 
 | 资产 | md5 | 行数 |
 |---|---|---|
-| `zig-out/bin/php-interpreter` | `6939cd2e891f20aef590de2585b15681` | — |
+| `zig-out/bin/php-aot` | `6939cd2e891f20aef590de2585b15681` | — |
 | `src/compiler/parser.zig` | `1eab26c068b13b9f904d2f432464d852` | **4305** |
 | `src/compiler/lexer.zig` | `e3dd4191a1c3dfdf816b5873b4c60e5f` | 543（**与 `0652130` 全等 ⇒ 本批零触碰**） |
 | `src/compiler/keyword_lookup.zig` | `ef70993a7caac6deb9b2e5a23bf7d143` | 186（同上） |

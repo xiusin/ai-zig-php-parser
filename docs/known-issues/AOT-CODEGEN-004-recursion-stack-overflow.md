@@ -22,7 +22,7 @@
 >
 > **`:7257`「同型递归调用」未能证实**：在 `908a3a0`（2026-09-20，29272 行树）该行为 `try writer.print("{s}}}\n", .{if_indent});`，在 `125aa78`（2026-09-29，32119 行树）该行为 `for (block.instructions.items) |inst| {`，当前树 `:7257` 为 `// 检查是否是 if 语句` 注释 —— **三代次抽样中该行均不是递归调用语句**（崩溃发生于 2026-09-27 的未提交工作态，无对应提交可比）。因此下方「崩溃特征」代码块里的 `native_linker.zig:7257 ...` 引文**按原样保留作历史日志**，但**不得再作为定位依据**；本工单的定位口径以本节实测锚点为准。
 
-每帧约 3.8KB（多 ArrayList/参数上下文），sibling 链每 2 个 if 组约 1 帧。默认主线程栈（macOS 8MB）在链深 ≈1000-2000 组时溢出，**php-interpreter 编译进程自身段错误**（非产物运行期问题）。
+每帧约 3.8KB（多 ArrayList/参数上下文），sibling 链每 2 个 if 组约 1 帧。默认主线程栈（macOS 8MB）在链深 ≈1000-2000 组时溢出，**php-aot 编译进程自身段错误**（非产物运行期问题）。
 
 ## 复现代码
 
@@ -30,7 +30,7 @@
 
 ```
 cd /Users/wangjianjun/products/parser
-timeout 900 zig-out/bin/php-interpreter --compile --no-debug-info fuzzy_scripts_720/tmp/stack_deep_probe_tmp.php
+timeout 900 zig-out/bin/php-aot --no-debug-info fuzzy_scripts_720/tmp/stack_deep_probe_tmp.php
 ```
 
 ## 崩溃特征（改前实测）

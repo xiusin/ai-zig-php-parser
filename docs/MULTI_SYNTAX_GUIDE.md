@@ -234,10 +234,10 @@ echo Counter::getCount()
 
 ```bash
 # 强制使用 Go 模式
-./zig-out/bin/php-interpreter --syntax=go script.php
+./zig-out/bin/php-aot --syntax=go script.php
 
 # 强制使用 PHP 模式
-./zig-out/bin/php-interpreter --syntax=php script.php
+./zig-out/bin/php-aot --syntax=php script.php
 ```
 
 ### 文件指令

@@ -53,7 +53,7 @@ flowchart TB
     C --> D["for 探针 in accept25~28"]
     D --> E["php 跑 golden（须含 DONE）"]
     E --> F["for opt in release-small, release-safe, release-fast"]
-    F --> G["php-interpreter --compile --optimize=opt"]
+    F --> G["php-aot --optimize=opt"]
     G --> H["运行产物 (timeout 10s)"]
     H --> I{"diff golden vs aot"}
     I -- 相同 --> J["PASS"]

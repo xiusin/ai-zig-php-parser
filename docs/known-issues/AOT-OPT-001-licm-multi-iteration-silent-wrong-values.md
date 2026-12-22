@@ -1,7 +1,7 @@
 # AOT-OPT-001 · LICM × 多轮迭代联合触发静默错值（抬默认档的真实阻塞面 = 18/19）
 
 **立项日期**: 2026-10-06　**任务**: #95 立项 / #96 机制取证到行 / #97 全红形共因面扫 / **#98 R2 旗标因果判别** / **#99 残红五形逐枚定机制（§5.6）** / **#100 结局 B 面扫 + 廉价通道（§5.7）** / **#101 逐轮点亮曲线（§5.8）** / **#102 `release-safe` 中间档面扫（§5.9）** / **#103 轮数 × `cfg_cleanup` 签名侧（§5.10）** / **#104 逐枚拆分协议（§5.11，门控未开轮）** / **#106 输出侧 `nc` 面（§5.10.1）** / **#107 P0 判据 IR 侧命中面（§5.12）** / **#109 真默认档生成码 + 运行面（§5.13 + §6.1）** / **#110 `rt>0 ∧ 非绿` 逐枚归因（§5.14 + §6/§6.1 改写）**　**性质**: 只读实测，**十三轮累计零源码改动**
-**代次戳（本轮全部复验）**: `src/aot/optimizer.zig` md5 `252234ef48cb47a42e6f39d1bc3e845b`／6877 行（`git diff` 无）；`src/aot/native_linker.zig` `fbe6382a2e0904b6740d771b88c409c7`／32797 行（numstat `5 4` = #74 纯注释批，仍未提交）；`src/aot/ir_generator.zig` `cb53c2da7d4fe2e1f62b728511f7c3ea`；冻结二进制 `zig-out/bin/php-interpreter` `1f15e4ce9b5c9cdaaef7cabf5efb9c76`（本轮未重建）。**#98 追加**：`src/main.zig`、`src/aot/compiler.zig` 亦未改，`git status --short src/` 全轮只有一行 ` M src/aot/native_linker.zig`（= #74 纯注释批遗留，与本单无关）。**#99 复验（本轮收尾实测，逐枚重取）**：上述四枚戳**全部等值**（`optimizer.zig` `252234ef…`/6877、`native_linker.zig` `fbe6382a…`/32797 且 numstat 仍 `5 4`、`ir_generator.zig` `cb53c2da…`、二进制 `1f15e4ce…` **未重建**），`git status --short src/` 仍只 ` M src/aot/native_linker.zig` 一行。**#110 复验（§5.14 收尾逐枚重取）**：四枚戳与 `git status --short src/` **再次全部等值**，二进制未重建；本轮为**十三轮累计零源码改动**。
+**代次戳（本轮全部复验）**: `src/aot/optimizer.zig` md5 `252234ef48cb47a42e6f39d1bc3e845b`／6877 行（`git diff` 无）；`src/aot/native_linker.zig` `fbe6382a2e0904b6740d771b88c409c7`／32797 行（numstat `5 4` = #74 纯注释批，仍未提交）；`src/aot/ir_generator.zig` `cb53c2da7d4fe2e1f62b728511f7c3ea`；冻结二进制 `zig-out/bin/php-aot` `1f15e4ce9b5c9cdaaef7cabf5efb9c76`（本轮未重建）。**#98 追加**：`src/main.zig`、`src/aot/compiler.zig` 亦未改，`git status --short src/` 全轮只有一行 ` M src/aot/native_linker.zig`（= #74 纯注释批遗留，与本单无关）。**#99 复验（本轮收尾实测，逐枚重取）**：上述四枚戳**全部等值**（`optimizer.zig` `252234ef…`/6877、`native_linker.zig` `fbe6382a…`/32797 且 numstat 仍 `5 4`、`ir_generator.zig` `cb53c2da…`、二进制 `1f15e4ce…` **未重建**），`git status --short src/` 仍只 ` M src/aot/native_linker.zig` 一行。**#110 复验（§5.14 收尾逐枚重取）**：四枚戳与 `git status --short src/` **再次全部等值**，二进制未重建；本轮为**十三轮累计零源码改动**。
 
 ---
 
@@ -53,7 +53,7 @@ KNOB_DONE arm=all5 total=19 gen_same=0 gen_drift=19 pass=0 diff=17 runtime_fail=
 
 ## 4. 单旋钮/组合归因矩阵（名单 = A 臂 19 枚红形，全部默认档基线同档编译）
 
-| 臂 | 旗标（`--compile --no-debug-info` 之上） | gen_drift/19 | 红数 | 结论 |
+| 臂 | 旗标（`--no-debug-info` 之上） | gen_drift/19 | 红数 | 结论 |
 |---|---|---|---|---|
 | `typespec` | `--aot-enable-pass=typespec` | 13 | **0** | 改码不改值 |
 | `iter5` | `--aot-max-iterations=5` | 15 | **0** | 单开迭代无害 |
@@ -110,9 +110,9 @@ KNOB_DONE arm=all5 total=19 gen_same=0 gen_drift=19 pass=0 diff=17 runtime_fail=
 
 | 金丝雀 | 定义 | 取数通道 | f016 实测 |
 |---|---|---|---|
-| **C1**（承重） | 优化后 IR 中「同一 `phi` 出现**重复入边块且取值不同**」的条数 | `--compile --no-debug-info --no-link --emit-ir=<f>` | base 0 条 ⇒ licm **2 条**（`:1031`、`:1112`）⇒ 恰为两处错值行 |
+| **C1**（承重） | 优化后 IR 中「同一 `phi` 出现**重复入边块且取值不同**」的条数 | `--no-debug-info --no-link --emit-ir=<f>` | base 0 条 ⇒ licm **2 条**（`:1031`、`:1112`）⇒ 恰为两处错值行 |
 | **C2**（辅助） | `main.zig` 中「已声明但全文从未被赋值」的 `reg_N` 条数 | `--no-link --dump-zig-path=<f>` | base 0 ⇒ licm **2**（`reg_228`、`reg_288`）。⚠ **#99 更正：本行为第 1 代（全文）口径，已作废** ⇒ `reg_N` 编号在**每个 PHP 功能内独立复用**，全文判定会把「某功能内停初值」的寄存器经其它功能的同名赋值洗白；改用**按顶层 `fn `/`pub fn ` 切区间**的第 2 代口径，实测刷新读数见 §5.6.5 |
-| **C3**（因果判别，#98 新增） | 在抬档臂上**关掉 `cfg_cleanup`** 看红形是否转绿 ⇒ 不需改码即可判别「删臂 + 折条件」是否为承重点 | `--compile --no-debug-info --optimize=release-fast --aot-disable-pass=cfg-cleanup` + 运行输出比对 `/opt/homebrew/bin/php` 真值 | **通道实读**：`src/main.zig:165-168`（接受名 `cfg-cleanup`／`cfg`）→ `compiler.zig:673`（`applyPassOverrides` 函数体 `:662-677`）→ `optimizer.zig:736`（`if (self.config.cfg_cleanup)` 门）。**f016 冒烟实测**：旗标确实生效（本臂 `main.zig` 46,558 行／`bbbd47aa04c7439efc122c1ad823ffc6`，≠ A 臂 45,941 行／`5fdea94d…`，亦 ≠ 默认基线 46,782 行／`c8dc9660…`），且**运行输出与 PHP 真值 `diff` 为空**（`Distribution: {"ServerA":8}` 两行全复）⇒ **R2 因果成立**：LICM 仍开启，只关掉 `cfg_cleanup` 即恢复选择语义 ⇒ §5.2 的链条由「双臂推断」升级为「旗标因果实证」 |
+| **C3**（因果判别，#98 新增） | 在抬档臂上**关掉 `cfg_cleanup`** 看红形是否转绿 ⇒ 不需改码即可判别「删臂 + 折条件」是否为承重点 | `--no-debug-info --optimize=release-fast --aot-disable-pass=cfg-cleanup` + 运行输出比对 `/opt/homebrew/bin/php` 真值 | **通道实读**：`src/main.zig:165-168`（接受名 `cfg-cleanup`／`cfg`）→ `compiler.zig:673`（`applyPassOverrides` 函数体 `:662-677`）→ `optimizer.zig:736`（`if (self.config.cfg_cleanup)` 门）。**f016 冒烟实测**：旗标确实生效（本臂 `main.zig` 46,558 行／`bbbd47aa04c7439efc122c1ad823ffc6`，≠ A 臂 45,941 行／`5fdea94d…`，亦 ≠ 默认基线 46,782 行／`c8dc9660…`），且**运行输出与 PHP 真值 `diff` 为空**（`Distribution: {"ServerA":8}` 两行全复）⇒ **R2 因果成立**：LICM 仍开启，只关掉 `cfg_cleanup` 即恢复选择语义 ⇒ §5.2 的链条由「双臂推断」升级为「旗标因果实证」 |
 
 **C3 与 §2「5/13 可达」不冲突**：`cfg_cleanup` 在两档同为 `true`（`:189`／`:217`），**不属** 13 枚差集字段 ⇒ §2 的「差集里只有 5 枚可 CLI 关闭」仍然成立；C3 的价值恰在于**能关掉一档两态都开着的承重 pass**，把「抬档红面」的归因从差集内推到差集外。
 
@@ -140,7 +140,7 @@ CANARY_SWEEP_DONE total=19 chain_hit=9 no_hit=10 compile_fail=0 emit_hit=6  ← 
 
 ### 5.5 因果判别臂读数（#98，`opt001_cfgclean_discriminant_tmp.sh`，19 枚，唯一变量 `--aot-disable-pass=cfg-cleanup`）
 
-控制组 = 已登记的 A 臂（`c007_rf_face_tmp.tsv`，同冻结二进制 `1f15e4ce…`、同 optimizer `252234ef…`，`--optimize=release-fast` 全红）。本臂 = `--compile --no-debug-info --optimize=release-fast --aot-disable-pass=cfg-cleanup` + 运行输出比对 PHP 真值。
+控制组 = 已登记的 A 臂（`c007_rf_face_tmp.tsv`，同冻结二进制 `1f15e4ce…`、同 optimizer `252234ef…`，`--optimize=release-fast` 全红）。本臂 = `--no-debug-info --optimize=release-fast --aot-disable-pass=cfg-cleanup` + 运行输出比对 PHP 真值。
 
 ```text
 CHAIN: PASS=4 DIFF=2 RUNTIME_FAIL=1 COMPILE_FAIL=2
@@ -165,9 +165,9 @@ NOHIT: PASS=6 DIFF=3 RUNTIME_FAIL=1 COMPILE_FAIL=0
 
 ### 5.6 残红五形逐枚定机制（#99，四臂 × 五形 + 九枚静态签名；只读、零插桩、**零源码改动**）
 
-**代次戳（本轮复验，与 §5.2/§5.5 同一代）**：`src/aot/optimizer.zig` `252234ef…`／6877 行（未改）、`native_linker.zig` `fbe6382a…`／32797（未改，`git status --short src/` 全轮仅该行 = #74 纯注释批遗留）、`ir_generator.zig` `cb53c2da…`、冻结二进制 `zig-out/bin/php-interpreter` `1f15e4ce…`（未重建）。
+**代次戳（本轮复验，与 §5.2/§5.5 同一代）**：`src/aot/optimizer.zig` `252234ef…`／6877 行（未改）、`native_linker.zig` `fbe6382a…`／32797（未改，`git status --short src/` 全轮仅该行 = #74 纯注释批遗留）、`ir_generator.zig` `cb53c2da…`、冻结二进制 `zig-out/bin/php-aot` `1f15e4ce…`（未重建）。
 
-**通道成本（本轮实测，非估算）**：单形单臂 `--compile --no-debug-info --no-link --emit-ir=… --dump-zig-path=…` 用 `/usr/bin/time -p` 计时 = **f061 0.01 s／f124 0.02 s**；19 形 × 2 臂整轮面扫 **6 秒**、5 形 × 4 臂同量级 ⇒ 「秒级／形」不是修辞，是实测值。逐枚取证已无成本门槛，任何「太贵所以推算」类的口径都不再成立。
+**通道成本（本轮实测，非估算）**：单形单臂 `--no-debug-info --no-link --emit-ir=… --dump-zig-path=…` 用 `/usr/bin/time -p` 计时 = **f061 0.01 s／f124 0.02 s**；19 形 × 2 臂整轮面扫 **6 秒**、5 形 × 4 臂同量级 ⇒ 「秒级／形」不是修辞，是实测值。逐枚取证已无成本门槛，任何「太贵所以推算」类的口径都不再成立。
 
 **四臂**（唯一变量为旗标；`base` = 默认档，全绿已由 §3/§4 的 B 臂 `CTRL_DONE pass=19` 锁定，本轮不重复链接）：`licm` = 默认档 + `--aot-enable-pass=licm`（~~**3 轮**，`optimizer.zig:103`~~ ⇒ **#101 作废**：默认档 = `release_small` ⇒ **1 轮**，`optimizer.zig:219`；已由 `r1` 臂 19/19 逐枚等值实证）／`li5` = 再加 `--aot-max-iterations=5`／`li5nc` = `li5` 再 `--aot-disable-pass=cfg-cleanup`；`f161`/`f117` 另有 `licmnc` 臂（读数在 `opt001_resid_causal_tmp.tsv`）。
 
@@ -272,7 +272,7 @@ CANARY_SWEEP_DONE total=19 chain_hit=9 no_hit=10 compile_fail=0 emit_hit=6
 
 **代次戳（与 §5.2/§5.5/§5.6 同一代，本轮 `.tsv` 头部自证）**：冻结二进制 `1f15e4ce…`（未重建）、`optimizer.zig` `252234ef…`/6877、`native_linker.zig` `fbe6382a…`/32797（仍为 #74 numstat `5 4`）、`git status --short src/` 全轮仅 ` M src/aot/native_linker.zig`。
 
-**通道与实测成本（非估算）**：层 1 = `--compile --no-debug-info --no-link --emit-ir=… --dump-zig-path=…`（签名面，19 形 × 3 臂全量）= **8 秒墙钟**，且**同代次两次全量运行逐字节相同**（46 行 `diff -q` 无差异）⇒ 该通道自带确定性自证；层 2 = 完整编译 + 链接 + 运行对 PHP 真值（19 形 × 2 臂，含 KEEP_TEMP 取 `main.zig` md5 做生效性自证）= **8 分 40 秒**（14:57:52 → 15:06:32）。
+**通道与实测成本（非估算）**：层 1 = `--no-debug-info --no-link --emit-ir=… --dump-zig-path=…`（签名面，19 形 × 3 臂全量）= **8 秒墙钟**，且**同代次两次全量运行逐字节相同**（46 行 `diff -q` 无差异）⇒ 该通道自带确定性自证；层 2 = 完整编译 + 链接 + 运行对 PHP 真值（19 形 × 2 臂，含 KEEP_TEMP 取 `main.zig` md5 做生效性自证）= **8 分 40 秒**（14:57:52 → 15:06:32）。
 
 #### 5.7.1 两层合一读数（`opt001_c9_face_tmp.tsv`；签名列为**双臂 Δ**，口径 = ΔC1／ΔC6／ΔC9）
 
@@ -417,7 +417,7 @@ CANARY_SWEEP_DONE total=19 chain_hit=9 no_hit=10 compile_fail=0 emit_hit=6
 
 #### 5.8.4 输出面逐轮读数与 1→5 完整红面曲线
 
-**口径**：层 B = `--compile --no-debug-info` 之上唯一变量 `--aot-enable-pass=licm --aot-max-iterations=N`（N=1..4），**全编译 + 链接 + 运行**，真值 `/opt/homebrew/bin/php`，官方 `normalize_output`；`r5` 的输出面按列从 #100 的 `opt001_c9_face_tmp.tsv`（臂 `li5`）取数，**未重跑**。
+**口径**：层 B = `--no-debug-info` 之上唯一变量 `--aot-enable-pass=licm --aot-max-iterations=N`（N=1..4），**全编译 + 链接 + 运行**，真值 `/opt/homebrew/bin/php`，官方 `normalize_output`；`r5` 的输出面按列从 #100 的 `opt001_c9_face_tmp.tsv`（臂 `li5`）取数，**未重跑**。
 
 | 臂 | PASS | DIFF | RUNTIME_FAIL | TIMEOUT_10S | COMPILE_FAIL | **红面** |
 |---|---|---|---|---|---|---|
@@ -500,8 +500,8 @@ CLI 拼写：--optimize=release-safe（连字符，compiler.zig:240 fromString�
 
 **双臂设计（一次跑完两问）**：harness = `fuzzy_scripts_720/tmp/opt001_releasesafe_face_tmp.sh`（永久），通道与 **#94 的 `c007_releasefast_face_tmp.sh` 同口径**（全编译 + 链接 + 运行；生成码面 md5+行数 vs `fuzzy_scripts_720/baseline_main_zig_md5.tsv`；输出面 vs `/opt/homebrew/bin/php` 真值，官方 `normalize_output` 归一化）⇒ 本档读数可与 `release-fast` 的 **67/67 漂移 + 19/19 红** 直接相减。
 
-- **臂 A**：`--compile --no-debug-info --optimize=release-safe`
-- **臂 B**：`--compile --no-debug-info --aot-enable-pass=inline --aot-inline-threshold=15 --aot-enable-pass=licm --aot-max-iterations=3`（= 默认档 + 仅 4 枚 **CLI 可达** 字段）
+- **臂 A**：`--no-debug-info --optimize=release-safe`
+- **臂 B**：`--no-debug-info --aot-enable-pass=inline --aot-inline-threshold=15 --aot-enable-pass=licm --aot-max-iterations=3`（= 默认档 + 仅 4 枚 **CLI 可达** 字段）
 
 | `releaseSafe()` 相对默认档 `releaseSmall()` 改的 7 枚字段 | 默认档 | release-safe | CLI 可达性 |
 |---|---|---|---|
@@ -659,7 +659,7 @@ CLI 拼写：--optimize=release-safe（连字符，compiler.zig:240 fromString�
 | 编辑面 | 只在 `releaseSmall()`（`:203-222`）与 `releaseSafe()`（`:147-171`）的**块内**加显式字段行；**禁止**改 `:60-124` 的默认值、禁止改管线、禁止改 `PassOverrides`。 |
 | 臂 | 对每枚字段 `X`：臂 1 = 默认档显式 `X := releaseSafe` 的值（单枚翻转）；臂 2 = `releaseSafe` 显式 `X := releaseSmall` 的值（反向单枚翻转）；臂 3 = 该枚两档同值时的**自证臂**（显式化为 false，须与冻结基线 `GEN_SAME` ⇒ 证明「显式化本身发射中性」）。 |
 | 判据 | 逐枚独立 ⇒ 若某枚臂 1 `GEN_DRIFT` 而联合臂（#102 臂 A/B）等值，即为**互相遮蔽**，须把该枚单列进遗留并升级为门控议题；若三臂全 `GEN_SAME` ⇒ 该枚在本语料**逐枚**定价为惰性（联合为空 ⇒ 逐枚为空的加强结论）。 |
-| 取数通道 | 层 A（签名）先行：`--compile --no-debug-info --no-link --emit-ir=… --dump-zig-path=…` + `opt001_ir_stale_hoist_tmp.py`；再层 B（生成码 md5+行数 vs `baseline_main_zig_md5.tsv`、输出面 vs `/opt/homebrew/bin/php`）。**先跑层 A 定面，层 B 只对层 A 有差的形跑**（承 §5.7.4 廉价通道）。 |
+| 取数通道 | 层 A（签名）先行：`--no-debug-info --no-link --emit-ir=… --dump-zig-path=…` + `opt001_ir_stale_hoist_tmp.py`；再层 B（生成码 md5+行数 vs `baseline_main_zig_md5.tsv`、输出面 vs `/opt/homebrew/bin/php`）。**先跑层 A 定面，层 B 只对层 A 有差的形跑**（承 §5.7.4 廉价通道）。 |
 | 成本（实测口径） | 层 A **0.7 秒／形**（#99/§5.6 实测）、层 B **11.0 秒／臂**（#102 本轮实测）⇒ 3 枚 × 3 臂 × 11 形（9 枚饱和红形 + `f113`/`f171` 两枚轮 4 仍漂移形）≈ **10 分钟**，含重建 `timeout 120 zig build` 一次。 |
 | 验收 | 收尾必须回到**冻结基线逐字节**（`zig build test` + 默认档 68 回归 + `DRIFT_DONE diff=0`），且**编辑只在开轮期间存在**，收口即还原并以 md5/行数自证（本轮预演时 `optimizer.zig` 曾被临时写入 6 枚显式 false，随即还原，收尾实测 `252234ef…`/6877、`git status --short src/` 仅 ` M native_linker.zig` ⇒ 工作树零源码改动）。 |
 
@@ -880,7 +880,7 @@ CLI 拼写：--optimize=release-safe（连字符，compiler.zig:240 fromString�
 | `fuzzy_scripts_720/tmp/opt001_round_curve_tmp.tsv` | 上表落盘：签名行 76 + 层 B 判定行 76 + `curve_eff` 19 + 汇总块；**首轮含缺陷的 CURVE 块保留不删**，其后追加 `# CORRECTION` + `# FIXED` 重算块。层 A 单独跑完的快照另存 `.r1-layerA`（14,165 B，禁删，§5.8.1 全部读数的原始来源） | 表头带 `bin_md5`/`optimizer`/`native_linker` 三枚代次戳 |
 | `fuzzy_scripts_720/tmp/opt001_releasesafe_face_tmp.sh` | **#102 §5.9 中间档双臂面扫（永久 harness，禁删）**：68 语料 × A 臂 `--optimize=release-safe` ⇄ B 臂「默认档 + 4 枚等价旗标」（`inline --aot-inline-threshold=15` + `licm --aot-max-iterations=3`），逐形再对 `AB` 列做**两臂 `main.zig` 行数+md5 自证**；输出经官方 `normalize_output` 比对系统 PHP 真值。⚠ 三条本机坑已在脚本内登记：`/bin/bash` 3.2 禁 `declare -A`、跨 run 对账**必须用全名**（本语料有 `f067_*` 同前缀两枚 ⇒ 短名 join 会 fan-out 虚增）、跨 harness 比明细列**先比窗口参数**（`head -6/-c 300` vs `head -10/-c 400` 会造出「15 枚不等」的假读数） | `SUMMARY_A\|armA\|gen_same=1\|gen_drift=66\|pass=49\|diff=17\|runtime_fail=1\|compile_fail=0`（B 臂逐列相同）／`SUMMARY_AB\|ab_same=67\|ab_diff=0\|ab_na=1\|total=68\|skip=1`／`ELAPSED=1475s`（⇒ 22.0 秒／形、11.0 秒／臂） |
 | `fuzzy_scripts_720/tmp/opt001_releasesafe_face_tmp.tsv` | 上表落盘：`shape\|arm\|gen_vs_baseline\|verdict\|lines\|md5\|Oflag\|detail`，A/B/AB 三行一组 × 68 = 206 行（**收尾必须验行条数**，§5.9.5-3） | 表头代次戳见 `_hdr.txt` |
-| `fuzzy_scripts_720/tmp/opt001_releasesafe_face_tmp_hdr.txt` | 双臂命令逐字、四枚源码戳、`header_cols` 口径 | `armA=--compile --no-debug-info --optimize=release-safe`／`armB=… --aot-inline-threshold=15 … --aot-max-iterations=3` |
+| `fuzzy_scripts_720/tmp/opt001_releasesafe_face_tmp_hdr.txt` | 双臂命令逐字、四枚源码戳、`header_cols` 口径 | `armA=--no-debug-info --optimize=release-safe`／`armB=… --aot-inline-threshold=15 … --aot-max-iterations=3` |
 | `fuzzy_scripts_720/tmp/opt001_roundcfg_tmp.sh` | **#103 §5.10 逐轮 × `cfg_cleanup` 两维交互（签名侧）**：19 形 × `r2`/`r2nc`/`r3`/`r3nc` 四臂 `--no-link`，四枚 Δ 走 §7 分析器第 2 代区间口径 | `ROUND_CFG_DONE`（TSV 逐枚行形如 `... \|C1=0/7(d=7)\|...\|END_A+B_HIT\|ir=937\|zig=39698`） |
 | `fuzzy_scripts_720/tmp/opt001_roundcfg_tmp.tsv` | 上表落盘（`nc` 臂 Δ 全 0 = 旗标生效性自证，非「与 cfg_cleanup 无关」） | §5.10.2 三条读数的原始来源 |
 | `fuzzy_scripts_720/tmp/opt001_roundcfg_out_tmp.sh` | **#106 §5.10.1 输出侧 nc 面（永久 harness，禁删）**：19 形 × `r2nc`/`r3nc` **全编译 + 链接 + 运行**对 PHP 真值；控制面**不重跑**（只读 #101 `opt001_round_curve_tmp.tsv` 的 `# FIXED CURVE` 判定行 + `curve_eff` 的 `gens=`）⇒ 逐形 `ctrl=<verdict>/<L/H>` 与 `eff=` 双自证；`ONLY=<egrep>`（改写 `.rec`，跑完立刻归档）、`SKIP_LAYER2=1`。**口径固化**：编译失败臂的「无产物」单列 `CFAIL_NO_TEMP`（不与 `preserved` 行缺失混进同一分母） | `ROUND_OUT_DONE total=19 compile_fail=4 php_exit=0 src_missing=0 rows=38`／`arm r2nc: PASS=11 DIFF=5 RUNTIME_FAIL=0 TIMEOUT_10S=1 COMPILE_FAIL=2`（`r3nc` 同）／`eff: EFFECTIVE=16 NO_EFFECT=1 NO_TEMP=0 CFAIL_NO_TEMP=2`／`GREEN_BY_CLOSING_CFG r2nc=10 r3nc=10`／`NEWLY_RED_vs_CTRL = <空>`（两臂）／`ELAPSED=452s` ⇒ **11.9 秒／臂** |
@@ -888,7 +888,7 @@ CLI 拼写：--optimize=release-safe（连字符，compiler.zig:240 fromString�
 | `fuzzy_scripts_720/tmp/opt001_droppedphi_tmp.py` | **#107 永久分析器（禁删）**：双臂 `--emit-ir` 实文按顶层 `define` 区间对齐 ⇒ `D` = NC 有／ON 无的块标签；11 列计数 = `dropped,label_only,tramp,phi_in_D,p0_refuse_all,p0_refuse_tramp,p0_causeless,on_c1,funcs,unmatched,err`。⚠ `tramp` = R2 **字面准入**（`optimizer.zig:4319` 块内零指令 ∧ `:4323` 终止符 `.br`，终止符不占 `instructions` ⇒ IR 当量 = 唯一一条指令且为无条件 `br`），`label_only` 只是宽代理。**复用 §7 分析器的 `parse`/`BR_UNCOND`/`PHI_EDGE`**（`import opt001_ir_stale_hoist_tmp`，禁另写解析）；`unmatched≠0` 即本形作废 | 单形双臂计数 **0.03 秒**；`--detail` 出逐枚站点原文（`D_phi`／`P0_refuse_all`／`P0_refuse_tramp`／`P0_causeless`）供变更文档引用 |
 | `fuzzy_scripts_720/tmp/opt001_droppedphi_face_tmp.sh` | **#107 双臂面扫 harness（永久，禁删）**：`on` = `$ARM_FLAGS`、`nc` = `on + --aot-disable-pass=cfg-cleanup`；`IT`（默认 2 = §5.8.5 最廉价饱和档）、**`LICM=0` ⇒ `ARM_FLAGS` 为空 = 真默认档 1 轮**（专用于测 §6 P0 的「默认档发射中性」前提）、`FACES="red corpus"`、`ONLY=<egrep>`。**按文件存在性取 IR**（`f124`/`f134` 的 `nc` 臂 `rc=1` 但 `--emit-ir` 已落盘 ⇒ 读数有效，另记 `rc_on=/rc_nc=`） | `DROPPEDPHI_DONE faces=… round=…`；汇总行含 `RED_TRAMP_REFUSE_SHAPES`／`RED_TRAMP_BLIND_SHAPES`／`RED_ALLONLY_SHAPES`／`RED_C1ZERO_BUT_TRAMP_HIT`／`CORPUS_WITH_TRAMP_REFUSE` |
 | `fuzzy_scripts_720/tmp/opt001_droppedphi_face_tmp.tsv.r2-round2-stricttramp`／`.tsv.r3-defaultlevel-stricttramp`／`.tsv.rec` | **#107 严格口径两份全量落盘**（轮 2 + `licm` 的 red+corpus／真默认档的 corpus）+ 3 形冒烟，表头带四枚源码戳 + 两枚分析器戳 | §5.12 三面读数表的原始来源。**⚠ 同目录 `.tsv.r1-round2-full` 与 `.tsv.superseded-loose-defaultlevel` 是第 1 代**宽口径**产物（把非 R2 的删块也记到 P0 名下 ⇒ `f061` 单形虚增到 44）⇒ 保留仅供口径追溯，**禁止引用其数** |
-| `fuzzy_scripts_720/tmp/opt001_defaultlevel_emission_tmp.sh` | **#109 §5.13 真默认档两层永久 harness（禁删）**：68 语料 × 双臂（唯一变量 = `--aot-disable-pass=cfg-cleanup`，**无任何其它旗标** = `release_small` 的 1 轮 = 冻结基线档）。层 1 = `--compile --no-debug-info --no-link` 取 `<output>.zig` 的**行数 + md5** 并与 `baseline_main_zig_md5.tsv` 对账；层 2 = NC 臂**全编译 + 链接 + 运行**，输出经官方 `normalize_output` 比对 `/opt/homebrew/bin/php` 真值，生成码从 `ZIGPHP_AOT_KEEP_TEMP` 的 `main.zig`（目录名取自 `.cerr` 的 `preserved` 行）回取以做**跨层自证**。逐形带 #107 默认档 `refuse_tramp` 与 #94 红名单 ⇒ 汇总块出七张交叉表。**通道**：`SKIP_LAYER2=1` 只跑层 1（秒级）、`ONLY=<egrep>` 落 `.rec`（**每次整体重写 ⇒ 跑完立刻归档**）。⚠ **脚本内已固化的四条坑**（禁改回）：①`/bin/bash` 3.2 禁 `declare -A` ⇒ 查表走 awk；②基线表 **TAB** 分隔、#107 表**竖线**分隔 ⇒ 两套 `-F` 不得混用；③跨表 join **必须用全名**（`f067_json_parser_schema_path_diff` 与 `f067_min_repro` 同前缀 ⇒ 短名 join fan-out）；④汇总 awk 的 `$6/$8/$9/$10` 全带 `key=` 前缀 ⇒ **必须先 `sub` 再比较**，否则 `$9+0` 恒 0、`$8=="X"` 恒不命中 ⇒ 交叉表静默出空面并被读成「无相关形」 | `DEFLEM_DONE shapes=68 l1_same=15 l1_diff=50 l1_noart=3 base_ok=68 base_miss=0 base_absent=0 src_missing=0 php_exit=1`／`LAYER2_DONE pass=50 diff=10 runtime_fail=3 compile_fail=3 timeout=1 l1eq_ok=64 l1eq_neq=0`／`P0_MAY_DRIFT_COUNT=21 DIFF_NOT_P0_COUNT=29 P0_FREE_COUNT=2 BASELINE_OK_COUNT=68 DLINES_SUM_over_DIFF=-4677 L2_RED_NC_PASS=11 L2_RED_TOTAL=19`；**`ELAPSED=724s` ⇒ 10.7 秒／形** |
+| `fuzzy_scripts_720/tmp/opt001_defaultlevel_emission_tmp.sh` | **#109 §5.13 真默认档两层永久 harness（禁删）**：68 语料 × 双臂（唯一变量 = `--aot-disable-pass=cfg-cleanup`，**无任何其它旗标** = `release_small` 的 1 轮 = 冻结基线档）。层 1 = `--no-debug-info --no-link` 取 `<output>.zig` 的**行数 + md5** 并与 `baseline_main_zig_md5.tsv` 对账；层 2 = NC 臂**全编译 + 链接 + 运行**，输出经官方 `normalize_output` 比对 `/opt/homebrew/bin/php` 真值，生成码从 `ZIGPHP_AOT_KEEP_TEMP` 的 `main.zig`（目录名取自 `.cerr` 的 `preserved` 行）回取以做**跨层自证**。逐形带 #107 默认档 `refuse_tramp` 与 #94 红名单 ⇒ 汇总块出七张交叉表。**通道**：`SKIP_LAYER2=1` 只跑层 1（秒级）、`ONLY=<egrep>` 落 `.rec`（**每次整体重写 ⇒ 跑完立刻归档**）。⚠ **脚本内已固化的四条坑**（禁改回）：①`/bin/bash` 3.2 禁 `declare -A` ⇒ 查表走 awk；②基线表 **TAB** 分隔、#107 表**竖线**分隔 ⇒ 两套 `-F` 不得混用；③跨表 join **必须用全名**（`f067_json_parser_schema_path_diff` 与 `f067_min_repro` 同前缀 ⇒ 短名 join fan-out）；④汇总 awk 的 `$6/$8/$9/$10` 全带 `key=` 前缀 ⇒ **必须先 `sub` 再比较**，否则 `$9+0` 恒 0、`$8=="X"` 恒不命中 ⇒ 交叉表静默出空面并被读成「无相关形」 | `DEFLEM_DONE shapes=68 l1_same=15 l1_diff=50 l1_noart=3 base_ok=68 base_miss=0 base_absent=0 src_missing=0 php_exit=1`／`LAYER2_DONE pass=50 diff=10 runtime_fail=3 compile_fail=3 timeout=1 l1eq_ok=64 l1eq_neq=0`／`P0_MAY_DRIFT_COUNT=21 DIFF_NOT_P0_COUNT=29 P0_FREE_COUNT=2 BASELINE_OK_COUNT=68 DLINES_SUM_over_DIFF=-4677 L2_RED_NC_PASS=11 L2_RED_TOTAL=19`；**`ELAPSED=724s` ⇒ 10.7 秒／形** |
 | `fuzzy_scripts_720/tmp/opt001_p0site_face_tmp.sh` | **#110 §5.14 逐枚归因永久 harness（禁删）**：名单**由查表派生、非硬编码** ⇒ `awk` 从 #109 主表取 `L1.refuse_tramp>0 ∩ L2 非绿`，再用 `EXCLUDE=f085_geo_rtree_knn_geocoder` 去掉已排除枚 ⇒ 得 11 形。每形两臂走**真默认档 `--no-link` + `--emit-ir`**（唯一变量 = `--aot-disable-pass=cfg-cleanup`），逐形带 `BASE_OK` 自证（ON 臂 ⇄ `baseline_main_zig_md5.tsv`）与 #107 `refuse_tramp`。**`ONLY=<egrep>` 落 `.tsv.rec`（每次整体重写 ⇒ 跑完立刻归档）**；产物逐形即删。⚠ **脚本内固化的四条坑**（禁改回）：①`/bin/bash` 3.2 禁 `declare -A` ⇒ 查表走 awk；②基线表 **TAB**／#107 表**竖线**分隔不得混用；③跨表 join 用**全名**（`f067_*` 同前缀）；④带 `key=` 前缀的列**必须先 `sub` 再比较**（否则数值列恒 0 ⇒ 空面被读成「无相关形」） | `P0SITE_DONE rows=11 名单=11 not_attributable=0 undetermined=10 nc_no_emission=1 no_drift=0 base_ok=11 base_miss=0`／`INTER_SEVERITY shapes=10 Σinter_functions=18 max_per_shape=3`／`DRIFT_ONLY_SEVERITY shapes=11 Σdrift_only_functions=30`／`CANARY_SUM shapes=11 Σc2_on=221 Σc2_nc=246 Σc6_on=3 Σc6_nc=0 Σc9_on=2 Σc9_nc=0`；**`ELAPSED=3s`（全轮 11 形）⇒ 否证「2 × 12 秒／形」** |
 | `fuzzy_scripts_720/tmp/opt001_p0site_intersect_tmp.py` | **#110 永久分析器（禁删）**：双臂 `.zig` 按**顶层 `fn` 区间**切分 ⇒ 逐区间 md5 ⇒ 漂移函数集合；与 `--emit-ir` 侧 #107 `opt001_droppedphi_tmp.py::count_arm` 的 `P0_refuse_tramp` 站点函数集合取交。名域对齐 = IR `define @Class::method(` ⇄ 生成码 `pub fn @"Class::method"(`，脚手架区间归 `<preamble>` 桶。**两条自证**：① 区间桶重组后与原文**逐字相等**（`coverage=OK`）；② 漂移键若仍含 `" fn "` ⇒ 判 `NAME_EXTRACT_FAIL` **阻塞**（函数名提取失败必须显形，禁止退化成空集）。金丝雀 C2/C6/C9 **按函数区间**取数走 `import` 复用 §7 的 `opt001_ir_stale_hoist_tmp.py`（`_zig_regions`/`zig_code_canaries`/`zig_partial_arm_copy`），**禁另写解析、禁改被复用文件**（其 md5 已登记在 #97/#100/#101 表头）。`--names` 输出 `; DRIFT …` / `; P0SITE …` 供变更文档引用 | 18 列 `verdict,drift,p0f,inter,donly,reg_on,reg_nc,unmatched,coverage,p0_tramp,p0_all,c2_on,c2_nc,c6_on,c6_nc,c9_on,c9_nc,err`（⚠ `err` 为最后一列，函数名清单以 `\|names` 追加其后 ⇒ 调用方必须先按首个 `\|` 切分再按逗号解析，否则每个 `UNDETERMINED` 会被误计成 ERR） |
 | `fuzzy_scripts_720/tmp/opt001_p0site_face_tmp.tsv` | 上表落盘：表头带 `bin_md5`/`optimizer`/`native_linker`/`ir_generator`/`analyzer` **五枚戳** + 名单来源行；数据行 24 列（`shape\|P0SITE\|L2verdict\|rt=\|verdict\|drift=\|p0_funcs=\|inter=\|drift_only=\|reg_on=\|reg_nc=\|unmatched=\|coverage=\|p0_tramp=\|p0_all=\|c2_*=\|c6_*=\|c9_*=\|base\|err\|inter_names`）+ 汇总块。**⚠ `$4` 的 `rt=` 是 #107 的拒删**事件**枚数，`$7` 的 `p0_funcs=` 是去重后的函数枚数 ⇒ 两者不等是常态，禁混读** | §5.14.1 逐形表与 §5.14.2 四条结论的原始来源；`f124` 行 `err=missing:…_nc.zig`／`coverage=NO` = NC 臂无生成码的唯一一枚 |

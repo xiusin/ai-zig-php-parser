@@ -47,7 +47,7 @@
 #   6) 产物名 aot_compile_*，且不落在源目录；KEEP_TEMP 目录本门自取自删
 set -u
 cd "$(dirname "$0")/../.." || exit 1
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP="/opt/homebrew/bin/php"
 OUT="fuzzy_scripts_720/tmp/rt002_dynname_tmp.tsv"
 T=$(mktemp -d /tmp/rt002dyn.XXXXXX)
@@ -102,7 +102,7 @@ for s in dyn_read_lit dyn_read_str dyn_read_paren dyn_read_obj dyn_write_lit dyn
 
   # 记录编译前的 KEEP_TEMP 目录集合，便于取本次新增者
   BEFORE=$(ls -d .zigphp_aot_build_* 2>/dev/null | tr '\n' ' ')
-  if ! timeout 120 env ZIGPHP_AOT_KEEP_TEMP=1 "$BIN" --compile --output="$T/aot_compile_dyn_${s}_tmp" "$SRC" >"$T/$s.compile.log" 2>&1; then
+  if ! timeout 120 env ZIGPHP_AOT_KEEP_TEMP=1 "$BIN" --output="$T/aot_compile_dyn_${s}_tmp" "$SRC" >"$T/$s.compile.log" 2>&1; then
     echo "$s|php_rc=NA|aot_rc=NA|COMPILE_FAIL|- $(tail -3 "$T/$s.compile.log" | tr '\n' '|')||" >> "$OUT"
     CF_N=$((CF_N + 1))
     for d in $(ls -d .zigphp_aot_build_* 2>/dev/null | tr '\n' ' '); do

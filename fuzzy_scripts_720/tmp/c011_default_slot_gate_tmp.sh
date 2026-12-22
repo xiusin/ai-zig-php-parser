@@ -6,7 +6,7 @@
 #   机制：臂尾 fall-through 按源码序（default 参与），分发侧（switch_/比较链）不变。
 set -u
 cd "$(dirname "$0")/../.." || exit 1
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP="/opt/homebrew/bin/php"
 OUT="fuzzy_scripts_720/tmp/c011_default_slot_tmp.tsv"
 T=$(mktemp -d /tmp/c010o.XXXXXX)
@@ -44,7 +44,7 @@ for s in o_default_first o_lastcase_fall o_middle_default o_no_match o_ctl_defau
   if [ -z "$ph" ]; then
     printf '%s\tBAD_PROBE_PHP_EMPTY\n' "$s" >>"$OUT"; bad_probe=$((bad_probe+1)); continue
   fi
-  timeout 120 "$BIN" --compile --no-debug-info --output="$T/aot_compile_${s}_tmp" "$f" >"$T/${s}.clog" 2>&1
+  timeout 120 "$BIN" --no-debug-info --output="$T/aot_compile_${s}_tmp" "$f" >"$T/${s}.clog" 2>&1
   if [ -x "$T/aot_compile_${s}_tmp" ]; then
     ao=$(timeout 10 "$T/aot_compile_${s}_tmp" 2>&1 | norm)
     if [ "$ph" = "$ao" ]; then cls="SAME"; else cls="DIFF"; fi

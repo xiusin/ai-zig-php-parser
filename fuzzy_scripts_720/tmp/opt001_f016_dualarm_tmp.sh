@@ -5,14 +5,14 @@
 #       定位「被 LICM 搬动的语句」落在哪一类 PHP 表达式上，据读数裁决 H1/H3/H4（OPT-001 §5.2）。
 #
 # 双臂（唯一变量 = `--aot-enable-pass=licm`，其余 flags 与冻结基线同档）：
-#   基线臂 = --compile --no-debug-info                ⇒ main.zig 应等于冻结基线（f016: 46782 行 / c8dc9660f4fe42f63af5d7ed2e8cd43f）
-#   LICM臂 = --compile --no-debug-info --aot-enable-pass=licm
+#   基线臂 = --no-debug-info                ⇒ main.zig 应等于冻结基线（f016: 46782 行 / c8dc9660f4fe42f63af5d7ed2e8cd43f）
+#   LICM臂 = --no-debug-info --aot-enable-pass=licm
 # 产物：/tmp/opt001_f016_work/{main_base.zig,main_licm.zig,f016_licm_diff.txt}
 # 铁律：禁止删除任何 .php 源；aot_compile_* 产物与 KEEP_TEMP 临时目录收尾必须清空。
 cd /Users/wangjianjun/products/parser || exit 1
 
 SRC="fuzzy_scripts_720/pass/f016_hash_bloom_consistent.php"
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 BASELINE="fuzzy_scripts_720/baseline_main_zig_md5.tsv"
 WORK="/tmp/opt001_f016_work"
 rm -rf "$WORK"; mkdir -p "$WORK"
@@ -20,7 +20,7 @@ rm -rf "$WORK"; mkdir -p "$WORK"
 run_arm() {
   local tag="$1"; shift
   local cerr="$WORK/${tag}.cerr"
-  ZIGPHP_AOT_KEEP_TEMP=1 timeout 900 "$BIN" --compile --no-debug-info "$@" \
+  ZIGPHP_AOT_KEEP_TEMP=1 timeout 900 "$BIN" --no-debug-info "$@" \
     --output="$WORK/aot_compile_f016_${tag}" "$SRC" >"$cerr" 2>&1
   local rc=$?
   local tdir

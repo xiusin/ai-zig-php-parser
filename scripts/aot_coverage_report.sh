@@ -27,7 +27,7 @@ TOTAL_KNOWN_REGS=0
 for php_file in $PHP_FILES; do
     TOTAL=$((TOTAL + 1))
     # 编译并收集 stats
-    STATS=$(ZIGPHP_AOT_STATS=1 timeout 30 "$SCRIPT_DIR/zig-out/bin/php-interpreter" --compile --no-debug-info "$php_file" 2>&1 || true)
+    STATS=$(ZIGPHP_AOT_STATS=1 timeout 30 "$SCRIPT_DIR/zig-out/bin/php-aot" --no-debug-info "$php_file" 2>&1 || true)
     echo "$STATS" | grep '\[AOT-STATS\]' >> "$STATS_FILE" 2>/dev/null || true
     
     # 清理编译产物

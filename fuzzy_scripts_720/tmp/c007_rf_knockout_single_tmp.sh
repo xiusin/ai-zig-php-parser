@@ -38,7 +38,7 @@ esac
 
 PASS_DIR="fuzzy_scripts_720/pass"
 BASELINE="fuzzy_scripts_720/baseline_main_zig_md5.tsv"
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP_BIN="/opt/homebrew/bin/php"
 WORK="/tmp/c007_knob_${ARM}_work"
 TSV="fuzzy_scripts_720/tmp/c007_knob_${ARM}_tmp.tsv"
@@ -46,7 +46,7 @@ rm -rf "$WORK"
 mkdir -p "$WORK"
 > "$TSV"
 
-printf "# arm=%s flags=[--compile --no-debug-info %s] bin=%s linker=%s/%s optimizer=%s\n" \
+printf "# arm=%s flags=[--no-debug-info %s] bin=%s linker=%s/%s optimizer=%s\n" \
   "$ARM" "${KNOB_FLAGS[*]}" "$(md5 -q "$BIN")" \
   "$(md5 -q src/aot/native_linker.zig)" "$(wc -l < src/aot/native_linker.zig | tr -d ' ')" \
   "$(md5 -q src/aot/optimizer.zig)" >> "$TSV"
@@ -74,7 +74,7 @@ for name in $NAMES; do
   php_out=$(timeout 10 "$PHP_BIN" "$f" 2>&1)
   c_err="$WORK/${name}.cerr"
   out_bin="$WORK/aot_compile_${name}"
-  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --compile --no-debug-info "${KNOB_FLAGS[@]}" --output="$out_bin" "$f" >"$c_err" 2>&1
+  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --no-debug-info "${KNOB_FLAGS[@]}" --output="$out_bin" "$f" >"$c_err" 2>&1
   c_rc=$?
   tdir=$(awk '/preserved/ {print $NF; exit}' "$c_err")
 

@@ -7,7 +7,7 @@
 # 使三模式与门 E 的 AOT 读数可直接横向对齐。
 #
 # 实测前先记录的机制差异（只读实文 + 本门首跑校正）：
-#   `--mode` 选项：`tree`（默认）/ `bytecode` / `fast` / `auto`（`php-interpreter --help` 实文）
+#   `--mode` 选项：`tree`（默认）/ `bytecode` / `fast` / `auto`（`php-aot --help` 实文）
 #   ⇒ **同一形在不同模式下结局类别可以完全不同**：
 #      `Echo "e=1"` 实测 AOT = 空输出 rc=0；tree = `Undefined variable: $Echo`；bytecode = 空输出
 #      ⇒ 「 lexer 是共享的」只保证**坍成 t_string** 这一步共享，**下游语义面不共享**
@@ -29,7 +29,7 @@
 #      现已补循环级过滤；注册读数一律取自无 `ONLY` 的全量跑，smoke 文件只作跨 run 自证用后删除
 set -u
 cd "$(dirname "$0")/../.." || exit 1
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP="/opt/homebrew/bin/php"
 OUT="fuzzy_scripts_720/tmp/c010_crossmode_tmp.tsv"
 if [ -n "${ONLY:-}" ]; then OUT="fuzzy_scripts_720/tmp/c010_crossmode_smoke_tmp.tsv"; fi
@@ -112,7 +112,7 @@ for s in kw_echo_ctl kw_echo_title kw_echo_upper kw_print_ctl kw_print_title \
   bc_n=$(norm < "$T/$s.bc.out" | tr '\n' '|')
   if [ "$bc_n" = "$php_n" ]; then bv=SAME; BC_SAME=$((BC_SAME + 1)); else bv=DIFF; BC_DIFF=$((BC_DIFF + 1)); fi
   # --- AOT ---
-  timeout 120 "$BIN" --compile --output="$T/aot_compile_c010i_${s}_tmp" "$SRC" >"$T/$s.clog" 2>&1
+  timeout 120 "$BIN" --output="$T/aot_compile_c010i_${s}_tmp" "$SRC" >"$T/$s.clog" 2>&1
   if [ ! -x "$T/aot_compile_c010i_${s}_tmp" ]; then
     av=COMPILE_FAIL; aot_n=$(tail -2 "$T/$s.clog" | tr '\n|' '||'); AOT_CF=$((AOT_CF + 1))
   else

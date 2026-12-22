@@ -4,7 +4,7 @@
 # 结束必还原模板并用 md5 + git status 双重校验。
 cd /Users/wangjianjun/products/parser || exit 1
 TPL=src/aot/runtime_lib_template.zig
-BIN=./zig-out/bin/php-interpreter
+BIN=./zig-out/bin/php-aot
 BACKUP=/tmp/rt_post_backup_$$.zig
 PRE=/tmp/rt_pre_$$.zig
 PROBES="
@@ -31,7 +31,7 @@ trap restore EXIT
 for p in $PROBES; do
   name=$(basename "$p" .php)
   out=/tmp/aot_compile_pre_${name}
-  timeout 300 "$BIN" --compile --no-debug-info --output="$out" "$p" 2>/tmp/aotc_pre_${name}.err >/dev/null
+  timeout 300 "$BIN" --no-debug-info --output="$out" "$p" 2>/tmp/aotc_pre_${name}.err >/dev/null
   rc_c=$?
   if [ $rc_c -ne 0 ]; then
     echo "pre|COMPILE_FAIL|${name}|rc=${rc_c}"

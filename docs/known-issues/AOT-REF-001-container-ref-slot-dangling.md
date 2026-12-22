@@ -41,7 +41,7 @@ AOT 的引用实现有两套表示，但只有一套真正在用，且用错了�
 ```bash
 cd /Users/wangjianjun/products/parser
 for f in ref_semantics_matrix_probe_tmp ref_rehash_dangling_probe_tmp obj_prop_ref_control_probe_tmp obj_prop_ref_rehash_probe_tmp; do
-  timeout 300 ./zig-out/bin/php-interpreter --compile --no-debug-info --output=/tmp/aot_compile_$f fuzzy_scripts_720/tmp/$f.php 2>/tmp/aotc_$f.err
+  timeout 300 ./zig-out/bin/php-aot --no-debug-info --output=/tmp/aot_compile_$f fuzzy_scripts_720/tmp/$f.php 2>/tmp/aotc_$f.err
   timeout 10 /tmp/aot_compile_$f
 done
 ```

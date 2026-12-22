@@ -30,7 +30,7 @@
 
 ```bash
 cd /Users/wangjianjun/products/parser
-./zig-out/bin/php-interpreter --compile \
+./zig-out/bin/php-aot \
   --output=/tmp/laravel-aot-probe/bin/aot_compile_exc_cleanup \
   /tmp/laravel-aot-probe/probes/exc_cleanup.php
 php /tmp/laravel-aot-probe/probes/exc_cleanup.php > /tmp/a.out

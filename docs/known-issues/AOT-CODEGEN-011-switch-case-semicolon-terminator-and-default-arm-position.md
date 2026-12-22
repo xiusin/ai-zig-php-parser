@@ -5,13 +5,13 @@
 **性质**: **两张面孔不同根**。面孔 B = 编译前端**文法位**（`src/compiler/parser.zig` 两处 `eat(.colon)`）；面孔 C = **AST 形态缺字段**（`src/compiler/ast.zig:186`）× 三模式各自的臂序消费（`ir_generator.zig` / `vm.zig` / `bytecode/generator.zig`）⇒ 与 AOT-CODEGEN-010 的 lexer 根**无关**，与 §3.6 的替代语法根也无关（实测与花括号／替代语法**无关**）。
 **状态**: **R-B1/R-C1/R-C2 已落地并验收（2026-10-11，D-1~D-4 裁决全按推荐项执行：面B=共享前端直改、面C=default_slot 字段 AOT 先行、新建门 N/O），📦 待提交**；面 B/C 的 VM/bytecode 侧（R-C3）与 `case X;` 的 PHP 风格 Deprecated（消息面）维持登记待明示（本轮**零 `src/` 改动**；面孔 B 的跨模式副作用与面孔 C 的 AST 形态选择均需 §六 点头）。**姊妹面 A（= CODEGEN-010 路线 R-5）已于 2026-10-09 任务 #127 落地收口** ⇒ 本单两面孔**仍未落地**（实测证据见 §7-7 与页顶「任务 #127 代次更正」块：门 K `aot_only_red` 前后恒 5、`diff_php_ok` 恒 1）；D-1…D-4 裁决仍未获答复。
 **发现日期**: 2026-10-09（任务 #126 建**永久侧门 K** 轮实测发现，自 `AOT-CODEGEN-010` §3.7 拆出 ⇒ 该单只保留与关键字大小写同源的面孔 A）
-**触发档**: 默认档（`--compile --no-debug-info`），无需抬档
+**触发档**: 默认档（`--no-debug-info`），无需抬档
 
 **代次锚点（本轮实测，非记忆；判代次顺序承 CODEGEN-010 §9）**
 
 | 资产 | md5 | 行数 / 说明 |
 |---|---|---|
-| `zig-out/bin/php-interpreter` | `81f8a55a989f9a793fec2f75c32fd37d` | 与 CODEGEN-010 的 **R-3 批同代次**（修复前基线二进制备份在 `/tmp/c010_prefix_backup/`，`1f15e4ce…`） |
+| `zig-out/bin/php-aot` | `81f8a55a989f9a793fec2f75c32fd37d` | 与 CODEGEN-010 的 **R-3 批同代次**（修复前基线二进制备份在 `/tmp/c010_prefix_backup/`，`1f15e4ce…`） |
 | `src/compiler/parser.zig` | `5ad452fe4bc250b4732cbb3a2827b28a` | 4288 行（`wc -l` 实测）；面孔 B 的 `:3571`/`:3583`、面孔 C 的 `:3616` 同文件 |
 | `src/compiler/ast.zig` | `3b2828f9028df923515e094a4aaa0493` | 面孔 C 的形态位 = `:186` |
 | `src/aot/ir_generator.zig` | `96377ae7d33d52c6551a5daadefd886e` | 9743 行；宪法 §一 **超大文件**，改前必须 grep 既有模式 |
@@ -35,7 +35,7 @@
 
 ## 1. 测法与判读口径
 
-1. **真值源** = `/opt/homebrew/bin/php`（PHP 8.5.8），**判据源** = `zig-out/bin/php-interpreter`（AOT 产物 / `--mode=tree` / `--mode=bytecode`）。
+1. **真值源** = `/opt/homebrew/bin/php`（PHP 8.5.8），**判据源** = `zig-out/bin/php-aot`（AOT 产物 / `--mode=tree` / `--mode=bytecode`）。
 2. **五桶契约**（承 CODEGEN-010 §3.5.1 任务 #125 定稿）：`SAME_BOTH_ERROR_LIKE` / `OVER_ACCEPT` / `DIFF_PHP_OK_AOT_DIFF` / `BOTH_REJECT`（= 收敛，PHP 也拒）/ `AOT_ONLY_RED_COMPILE` + `AOT_ONLY_RED_RUN`（= 硬守卫，须 0）。**「AOT 拒 ≠ 红」** —— 只有「PHP 通过而 AOT 拒」才是红。
 3. **编译失败判据取「产物不可执行」，不取 rc**（记忆规则 21：`--compile` 解析失败仍 rc=0 且无产物）。
 4. **`--compile` 必须仓库根**（越界 cwd 报 `executable generation failed: FileNotFound`）—— 本轮面孔 C 的补充六形**首跑即在 `/tmp` 下执行，六形全部假报 `compile_fail`，读数作废**，仓库根复跑后才得真值。
@@ -176,7 +176,7 @@ return self.createNode(.{ .tag = .switch_stmt, … .data = .{ .switch_stmt =
 ## 6. 复测路径（体验流程）
 
 ```bash
-cd /Users/wangjianjun/products/parser            # ★ --compile 必须仓库根，越界即假 compile_fail
+cd /Users/wangjianjun/products/parser            # ★ 必须仓库根，越界即假 compile_fail
 
 # 永久侧门 K（面孔 A/B/C 共用资产，24 形，实测 42s = 1.8 s/形）
 timeout 300 bash fuzzy_scripts_720/tmp/c010_brace_switch_gate_tmp.sh
@@ -197,7 +197,7 @@ timeout 90 /opt/homebrew/bin/php fuzzy_scripts_720/tmp/c010k_case_order_terminat
 #     落地批必须先跑主回归再动代码
 
 # 面 C 的六形目前仍是「一次性 `/tmp` 探针」形态（未固化为永久门）⇒ 复测需按 §2.2 表逐形手写：
-#   每形一个文件、仓库根 `--compile --no-debug-info --output=/tmp/…/aot_compile_c*`、`timeout 120` 编译 + `timeout 10` 运行
+#   每形一个文件、仓库根 `--no-debug-info --output=/tmp/…/aot_compile_c*`、`timeout 120` 编译 + `timeout 10` 运行
 ```
 
 **建议（落地批的前置，按「优先级 + 影响面 + 落地成本」三列）**

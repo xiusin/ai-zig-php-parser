@@ -402,13 +402,13 @@ for (td.trait_adaptations) |adapt| {
 zig build
 
 # 2. 测试test_059
-./zig-out/bin/php-interpreter --compile gemini_scripts/failed/test_059.php --output=/tmp/test_059
+./zig-out/bin/php-aot gemini_scripts/failed/test_059.php --output=/tmp/test_059
 /tmp/test_059
 # 期望输出：AB
 
 # 3. 批量测试
 for f in gemini_scripts/failed/*.php; do
-    timeout 3 ./zig-out/bin/php-interpreter --compile "$f" --output=/tmp/test_tmp >/dev/null 2>&1
+    timeout 3 ./zig-out/bin/php-aot "$f" --output=/tmp/test_tmp >/dev/null 2>&1
     timeout 3 /tmp/test_tmp >/dev/null 2>&1
     echo "$(basename $f): $?"
 done
@@ -577,12 +577,12 @@ class C {
 
 1. **使用--dump-ast查看解析结果**
    ```bash
-   ./zig-out/bin/php-interpreter --compile test_059.php --dump-ast
+   ./zig-out/bin/php-aot test_059.php --dump-ast
    ```
 
 2. **使用--dump-ir查看IR生成**
    ```bash
-   ./zig-out/bin/php-interpreter --compile test_059.php --dump-ir
+   ./zig-out/bin/php-aot test_059.php --dump-ir
    ```
 
 3. **查看生成的Zig代码**

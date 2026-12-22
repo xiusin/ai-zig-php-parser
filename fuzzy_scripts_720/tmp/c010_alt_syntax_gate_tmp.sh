@@ -18,7 +18,7 @@
 #   OVER_ACCEPT                = PHP 报错但 AOT 编译成功 ⇒ AOT 比 PHP 宽容（负例面）
 #   AOT_ONLY_RED               = PHP 正常但 AOT 拒绝编译 ⇒ 真功能缺口（正例面致命）
 #   RUN_RED / BOTH_ERR_DIFF    = AOT 运行 rc≠0（PHP 正常）/ 两侧都错但错误类别不同
-#   ★ 编译失败判据取「产物不可执行」不取 rc（记忆规则 21：--compile 解析失败仍 rc=0 且无产物）
+#   ★ 编译失败判据取「产物不可执行」不取 rc（记忆规则 21：解析失败仍 rc=0 且无产物）
 #
 # 修门记录（v1→v2，先修门、后引用；v1 读数只在「verdict/rc」两列可比，数据列禁止引用）：
 #   ① **列契约被破**：v1 用 `tr '\n' '|'` 把多行输出接成一行，而列分隔符本身是 `|` ⇒ PHP 的
@@ -35,7 +35,7 @@
 #   冒烟通道 ONLY=p_if,n_if_no_endif ⇒ 改写 .smoke.tsv，**绝不覆盖**注册读数表。
 set -u
 cd "$(dirname "$0")/../.." || exit 1
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP="/opt/homebrew/bin/php"
 OUT="fuzzy_scripts_720/tmp/c010_alt_syntax_gate_tmp.tsv"
 ONLY="${ONLY:-}"
@@ -115,7 +115,7 @@ while IFS='|' read -r sid body; do
   php_err=0
   if [ "$prc" != 0 ] || grep -qE 'Parse error|syntax error|Fatal error' "$T/$sid.php.out"; then php_err=1; fi
 
-  timeout 120 "$BIN" --compile --no-debug-info --output="$T/aot_compile_c010j_${sid}_tmp" "$SRC" >"$T/$sid.clog" 2>&1
+  timeout 120 "$BIN" --no-debug-info --output="$T/aot_compile_c010j_${sid}_tmp" "$SRC" >"$T/$sid.clog" 2>&1
   if [ ! -x "$T/aot_compile_c010j_${sid}_tmp" ]; then
     if [ "$php_err" = 1 ]; then
       v=BOTH_REJECT; BOTH=$((BOTH + 1))

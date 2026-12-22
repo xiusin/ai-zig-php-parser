@@ -34,7 +34,7 @@
 #   7) 本门**只测不修**
 set -u
 cd "$(dirname "$0")/../.." || exit 1
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP="/opt/homebrew/bin/php"
 OUT="fuzzy_scripts_720/tmp/c010_constant_case_tmp.tsv"
 T=$(mktemp -d /tmp/c010g.XXXXXX)
@@ -78,7 +78,7 @@ for s in k_const_true_lower k_const_false_lower k_const_null_title k_const_true_
   printf '<?php\n' > "$SRC"
   body_for "$s" >> "$SRC"
 
-  timeout 120 "$BIN" --compile --output="$T/aot_compile_c010g_${s}_tmp" "$SRC" >"$T/$s.compile.log" 2>&1
+  timeout 120 "$BIN" --output="$T/aot_compile_c010g_${s}_tmp" "$SRC" >"$T/$s.compile.log" 2>&1
   if [ ! -x "$T/aot_compile_c010g_${s}_tmp" ]; then
     echo "$s|php_rc=NA|aot_rc=NA|COMPILE_FAIL|$ROLE|$(tail -2 "$T/$s.compile.log" | tr '\n|' '||')||" >> "$OUT"
     CF_N=$((CF_N + 1))

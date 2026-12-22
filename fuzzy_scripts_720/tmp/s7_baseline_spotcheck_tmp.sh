@@ -2,7 +2,7 @@
 # 抽查：实时编译若干语料脚本，把 main.zig 的 md5 与已冻结基线 tsv 逐行比对
 cd /Users/wangjianjun/products/parser || exit 1
 BASELINE="fuzzy_scripts_720/baseline_main_zig_md5.tsv"
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 CASES="f031_builder_fluent_immutable f010_oop_singleton_registry_di f042_array_functions_full f067_json_parser_schema_path_diff f113_distributed_consistenthash_vectorclock_quorum"
 ok=0
 bad=0
@@ -13,7 +13,7 @@ for name in $CASES; do
     echo "SKIP_MISSING|$name|src=$([ -f "$src" ] && echo y || echo n)|exp=${exp}"
     continue
   fi
-  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --compile --no-debug-info "$src" 2>/tmp/s7_spot.err >/dev/null
+  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --no-debug-info "$src" 2>/tmp/s7_spot.err >/dev/null
   d=$(awk '/preserved/ {print $NF; exit}' /tmp/s7_spot.err)
   if [ -z "$d" ] || [ ! -f "$d/main.zig" ]; then
     echo "NOTEMP|$name"

@@ -4,7 +4,7 @@
 **性质**: AOT **发射侧**缺陷（AST-direct 发射的 if/elseif 链 merge 归属错误）⇒ 修复需改 `src/aot/native_linker.zig`（664KB 超大文件，宪法 §一-2）⇒ **属门控改动，未经点头禁止动手**
 **触发档**: **默认档**（`--compile`，无 `--optimize`）即触发 ⇒ 与 CODEGEN-007（仅非默认档）不同，本形是当前冻结基线代次的活缺陷
 **语料面 = 0（但机制可达）**: 68 枚语料在代次 `1f15e4ce…` 实测 Pass 67 / Skip 1，本形零命中；含 `elseif` 且全文无 `else` 关键字的仅 4 枚（`f032`/`f038`/`f087`/`f124`），其臂尾语句均为**数组追加/赋值**而非 `echo`（`f032:61-64` 实测为控制臂同构）⇒ 按判据 4，「语料 0」不等于「无缺陷」，最小复现仅 5 行
-**代次锚点**: `zig-out/bin/php-interpreter` md5 `1f15e4ce9b5c9cdaaef7cabf5efb9c76`；`src/aot/runtime_lib_template.zig`（本轮实测 30810 行发射副本 `runtime_lib.zig`）未改；`fuzzy_scripts_720/pass/f004_oop_deep_inheritance_magic.php` 未改（PHP 源文件保护铁律）
+**代次锚点**: `zig-out/bin/php-aot` md5 `1f15e4ce9b5c9cdaaef7cabf5efb9c76`；`src/aot/runtime_lib_template.zig`（本轮实测 30810 行发射副本 `runtime_lib.zig`）未改；`fuzzy_scripts_720/pass/f004_oop_deep_inheritance_magic.php` 未改（PHP 源文件保护铁律）
 
 ---
 
@@ -84,7 +84,7 @@ P1 的生成码（保留目录 `main.zig`，脚本仅 6 行故整文件 1255 行
 
 ```bash
 # 仓库根目录
-ZIGPHP_AOT_KEEP_TEMP=1 timeout 120 zig-out/bin/php-interpreter --compile \
+ZIGPHP_AOT_KEEP_TEMP=1 timeout 120 zig-out/bin/php-aot \
   --output=/tmp/x/aot_compile_f004_ro_unser_tmp fuzzy_scripts_720/tmp/f004_ro_unser_tmp.php
 # 逐行发射计数（0 ⇒ 该源行的指令从未进入生成码）
 grep -o 'f004_ro_unser_tmp.php", [0-9]\+' .zigphp_aot_build_<pid>/main.zig \

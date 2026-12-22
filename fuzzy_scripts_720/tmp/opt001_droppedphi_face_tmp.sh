@@ -23,7 +23,7 @@
 # 铁律：禁止删除任何 .php 源；产物一律 aot_compile_* 且用完即删；全部命令带 timeout。
 cd /Users/wangjianjun/products/parser || exit 1
 
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 SRC_DIR="fuzzy_scripts_720/pass"
 TMP_DIR="fuzzy_scripts_720/tmp"
 TSV="$TMP_DIR/opt001_droppedphi_face_tmp.tsv"
@@ -75,10 +75,10 @@ run_face() { # $1=face名 $2=名单
     [ -f "$src" ] || { echo "$face|$n|-|SRC_MISSING" >> "$TSV"; continue; }
     cnt=$((cnt+1))
     : > "$WORK/ir_${n}_on.txt"; : > "$WORK/ir_${n}_nc.txt"
-    timeout 300 "$BIN" --compile --no-debug-info --no-link $ARM_FLAGS \
+    timeout 300 "$BIN" --no-debug-info --no-link $ARM_FLAGS \
       --output="$WORK/aot_compile_${n}_on" --emit-ir="$WORK/ir_${n}_on.txt" "$src" >"$WORK/${n}_on.cerr" 2>&1
     local rc_on=$?
-    timeout 300 "$BIN" --compile --no-debug-info --no-link $ARM_FLAGS \
+    timeout 300 "$BIN" --no-debug-info --no-link $ARM_FLAGS \
       --aot-disable-pass=cfg-cleanup --output="$WORK/aot_compile_${n}_nc" --emit-ir="$WORK/ir_${n}_nc.txt" "$src" >"$WORK/${n}_nc.cerr" 2>&1
     local rc_nc=$?
     rm -f "$WORK/aot_compile_${n}_on" "$WORK/aot_compile_${n}_nc" \

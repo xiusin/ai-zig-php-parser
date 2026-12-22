@@ -1,38 +1,19 @@
 const std = @import("std");
 const compiler = @import("compiler");
-const runtime = @import("runtime");
 const ast = compiler.ast;
 const parser = compiler.parser;
-const vm = runtime.vm;
-const types = runtime.types;
-const Value = types.Value;
-const environment = runtime.environment;
 const PHPContext = compiler.PHPContext;
-const ExecutionMode = vm.ExecutionMode;
 const aot = @import("aot/root.zig");
-const aot_runtime = @import("aot/runtime_lib.zig");
-const SyntaxMode = compiler.SyntaxMode;
-const SyntaxConfig = compiler.SyntaxConfig;
 const config_loader = @import("config/loader.zig");
 const ConfigLoader = config_loader.ConfigLoader;
 
 /// 打印使用帮助
 fn printUsage() void {
     std.debug.print(
-        \\Usage: zig-php [options] <file.php>
-        \\       zig-php --compile [compile-options] <file.php>
-        \\
-        \\Interpreter Options:
-        \\  --mode=<mode>      Execution mode: tree, bytecode, fast, auto (default: tree)
-        \\  --jit              Enable JIT (bytecode mode only)
-        \\  --syntax=<syntax>  Syntax mode: php, go (default: php)
-        \\  --config=<file>    Load configuration from specified file
-        \\  --help, -h         Show this help message
-        \\  --version, -v      Show version information
+        \\Usage: php-aot [options] <file.php>
         \\
         \\AOT Compiler Options:
-        \\  --compile              Compile PHP to native executable
-        \\  --output=<file>        Output file name (default: input name without .php)
+        \\  --output=<file>        Output file name (default: aot_compile_<input>)
         \\  --target=<triple>      Target platform (e.g., x86_64-linux-gnu)
         \\  --optimize=<level>     Optimization level: debug, release-safe,
         \\                         release-fast, release-small (default: debug)
@@ -63,38 +44,20 @@ fn printUsage() void {
         \\  --verbose              Verbose output during compilation
         \\  --lowering-policy=<p>  Lowering policy for unsupported IR ops: warn, error (default: error)
         \\  --list-targets         List all supported target platforms
-        \\
-        \\Execution Modes:
-        \\  tree      Tree-walking interpreter (most compatible, default)
-        \\  bytecode  Bytecode virtual machine (higher performance)
-        \\  fast      FastVM with NaN-boxing (highest performance, limited features)
-        \\  auto      Automatically select based on code characteristics
-        \\
-        \\Syntax Modes:
-        \\  php       PHP-style syntax: $var, $obj->prop (default)
-        \\  go        Go-style syntax: var, obj.prop
-        \\
-        \\Configuration Files:
-        \\  The interpreter searches for .zigphp.json or zigphp.config.json
-        \\  in the current directory. Command line options override config file.
+        \\  --help, -h             Show this help message
+        \\  --version, -v          Show version information
         \\
         \\Examples:
-        \\  zig-php script.php                        Run with interpreter
-        \\  zig-php --mode=bytecode app.php           Run with bytecode VM
-        \\  zig-php --mode=fast app.php               Run with FastVM (highest perf)
-        \\  zig-php --syntax=go app.php               Run with Go-style syntax
-        \\  zig-php --config=myconfig.json app.php    Run with custom config
-        \\  zig-php --compile hello.php               Compile to native executable
-        \\  zig-php --compile --output=app hello.php  Compile with custom output name
-        \\  zig-php --compile --optimize=release-fast --static app.php
+        \\  php-aot hello.php                        Compile to native executable
+        \\  php-aot --output=app hello.php           Compile with custom output name
+        \\  php-aot --optimize=release-fast --static app.php
         \\
     , .{});
 }
 
 /// 打印版本信息
 fn printVersion() void {
-    std.debug.print("zig-php 0.1.0 (Zig PHP Interpreter)\n", .{});
-    std.debug.print("Execution modes: tree-walking, bytecode, fast_vm, auto\n", .{});
+    std.debug.print("php-aot 0.1.0 (Zig PHP AOT Compiler)\n", .{});
     std.debug.print("AOT compilation: supported\n", .{});
 }
 
@@ -105,21 +68,6 @@ fn printTargets() void {
         std.debug.print("  {s}\n", .{target});
     }
     std.debug.print("\nUse --target=<triple> to specify a target platform.\n", .{});
-}
-
-/// 解析执行模式参数
-fn parseExecutionMode(mode_str: []const u8) ?ExecutionMode {
-    if (std.mem.eql(u8, mode_str, "tree")) {
-        return .tree_walking;
-    } else if (std.mem.eql(u8, mode_str, "bytecode")) {
-        return .bytecode;
-    } else if (std.mem.eql(u8, mode_str, "fast") or std.mem.eql(u8, mode_str, "fast_vm")) {
-        // fast_vm 模式使用 FastVM (NaN-boxing 高性能执行)
-        return .fast;
-    } else if (std.mem.eql(u8, mode_str, "auto")) {
-        return .auto;
-    }
-    return null;
 }
 
 fn applyPassToggle(overrides: *aot.PassOverrides, name: []const u8, enabled: bool) !void {
@@ -171,12 +119,10 @@ fn applyPassToggle(overrides: *aot.PassOverrides, name: []const u8, enabled: boo
 }
 
 pub fn main(init: std.process.Init.Minimal) !void {
-    // Use ArenaAllocator backed by page_allocator (GeneralPurposeAllocator removed in Zig 0.17)
     var gpa_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer gpa_arena.deinit();
     const allocator = gpa_arena.allocator();
 
-    // Create Threaded Io for file operations (Zig 0.17 API)
     var io_environ: [0:null]?[*:0]u8 = [_:null]?[*:0]u8{};
     var threaded_io = std.Io.Threaded.init(allocator, .{
         .argv0 = .init(.{ .vector = &.{} }),
@@ -193,7 +139,6 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var context = PHPContext.init(arena_allocator);
     defer context.deinit();
 
-    // Get command line arguments (Zig 0.17 API)
     var args_iter = try std.process.Args.Iterator.initAllocator(init.args, allocator);
     defer args_iter.deinit();
     var args_list = std.array_list.AlignedManaged([]const u8, null).init(allocator);
@@ -203,22 +148,15 @@ pub fn main(init: std.process.Init.Minimal) !void {
     }
     const args = args_list.items;
 
-    // Track CLI overrides (null means not specified on CLI)
-    var cli_syntax_mode: ?SyntaxMode = null;
     var cli_config_file: ?[]const u8 = null;
-    var execution_mode: ExecutionMode = .bytecode;
-    var enable_jit = false;
     var php_file: ?[]const u8 = null;
 
-    // AOT compilation options
-    var compile_mode = false;
     var aot_options = aot.CompileOptions{
         .input_file = "",
     };
     var aot_zig_flags = try std.ArrayList([]const u8).initCapacity(allocator, 0);
     defer aot_zig_flags.deinit(allocator);
 
-    // First pass: parse CLI arguments to find config file and overrides
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
@@ -232,8 +170,6 @@ pub fn main(init: std.process.Init.Minimal) !void {
         } else if (std.mem.eql(u8, arg, "--list-targets")) {
             printTargets();
             return;
-        } else if (std.mem.eql(u8, arg, "--compile")) {
-            compile_mode = true;
         } else if (std.mem.startsWith(u8, arg, "--output=")) {
             aot_options.output_file = arg[9..];
         } else if (std.mem.startsWith(u8, arg, "--zig-flag=")) {
@@ -259,10 +195,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
         } else if (std.mem.eql(u8, arg, "--no-static")) {
             aot_options.static_link = false;
         } else if (std.mem.eql(u8, arg, "--no-preempt")) {
-            // ★M3-2（D6=A）：关闭 go 程序的抢占安全点插桩（默认开）。
             aot_options.preempt = false;
         } else if (std.mem.eql(u8, arg, "--class-static-load")) {
-            // ★AOT-CODEGEN-027：类级静态加载（Composer PSR-4/classmap）。
             aot_options.class_static_load = true;
         } else if (std.mem.eql(u8, arg, "--no-debug-info")) {
             aot_options.debug_info = false;
@@ -348,26 +282,6 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 std.debug.print("Valid policies: warn, error\n", .{});
                 return;
             }
-        } else if (std.mem.startsWith(u8, arg, "--mode=")) {
-            const mode_str = arg[7..];
-            if (parseExecutionMode(mode_str)) |mode| {
-                execution_mode = mode;
-            } else {
-                std.debug.print("Error: Unknown execution mode '{s}'\n", .{mode_str});
-                std.debug.print("Valid modes: tree, bytecode, fast, auto\n", .{});
-                return;
-            }
-        } else if (std.mem.eql(u8, arg, "--jit")) {
-            enable_jit = true;
-        } else if (std.mem.startsWith(u8, arg, "--syntax=")) {
-            const syntax_str = arg[9..];
-            if (SyntaxMode.fromString(syntax_str)) |mode| {
-                cli_syntax_mode = mode;
-            } else {
-                std.debug.print("Error: Unknown syntax mode '{s}'\n", .{syntax_str});
-                std.debug.print("Valid syntax modes: php (default), go\n", .{});
-                return;
-            }
         } else if (std.mem.startsWith(u8, arg, "--config=")) {
             cli_config_file = arg[9..];
         } else if (std.mem.startsWith(u8, arg, "-")) {
@@ -375,13 +289,11 @@ pub fn main(init: std.process.Init.Minimal) !void {
             printUsage();
             return;
         } else {
-            // Assume it's a PHP file
             php_file = arg;
         }
     }
 
     // Load configuration from file
-    // Requirements: 12.1, 12.2, 12.3, 12.4
     var loader = ConfigLoader.init(allocator, io);
     var file_config = if (cli_config_file) |config_path|
         loader.load(config_path) catch |err| {
@@ -395,190 +307,43 @@ pub fn main(init: std.process.Init.Minimal) !void {
         };
     defer file_config.deinit(allocator);
 
-    // Apply configuration precedence: CLI overrides config file (Requirements: 12.4)
-    // Convert config SyntaxMode to compiler SyntaxMode
-    const config_syntax_mode: SyntaxMode = switch (file_config.syntax_mode) {
-        .php => .php,
-        .go => .go,
-    };
-    const syntax_mode: SyntaxMode = cli_syntax_mode orelse config_syntax_mode;
-
-    // Print info if Go mode is enabled
-    if (syntax_mode == .go) {
-        std.debug.print("Info: Go-style syntax mode enabled (a.b instead of $a->b)\n", .{});
-    }
-
-    // Handle AOT compilation mode
-    if (compile_mode) {
-        if (php_file) |filename| {
-            // 为AOT编译创建独立的Arena，避免内存泄漏检测误报
-            var aot_arena = std.heap.ArenaAllocator.init(allocator);
-            defer aot_arena.deinit();
-            const aot_alloc = aot_arena.allocator();
-
-            aot_options.input_file = filename;
-            if (aot_zig_flags.items.len > 0) {
-                // 复制到arena分配器
-                const flags = try aot_alloc.alloc([]const u8, aot_zig_flags.items.len);
-                for (aot_zig_flags.items, 0..) |flag, idx| {
-                    flags[idx] = try aot_alloc.dupe(u8, flag);
-                }
-                aot_options.extra_zig_flags = flags;
-            }
-            // Convert compiler SyntaxMode to AOT SyntaxMode
-            aot_options.syntax_mode = switch (syntax_mode) {
-                .php => .php,
-                .go => .go,
-            };
-
-            var aot_thread_ctx = AotThreadContext{
-                .allocator = aot_alloc,
-                .io = io,
-                .cwd_dir = cwd_dir,
-                .options = aot_options,
-            };
-            const aot_thread = try std.Thread.spawn(
-                .{ .stack_size = aot_worker_stack_size },
-                runAOTCompilationInThread,
-                .{ &aot_thread_ctx },
-            );
-            aot_thread.join();
-            try aot_thread_ctx.result;
-        } else {
-            std.debug.print("Error: No input file specified for compilation.\n", .{});
-            printUsage();
-        }
+    if (php_file == null) {
+        std.debug.print("Error: No input file specified.\n", .{});
+        printUsage();
         return;
     }
 
-    // Regular interpreter mode
-    const php_code: [:0]const u8 = if (php_file) |filename| blk: {
-        // Read PHP file from command line argument
-        const file = cwd_dir.openFile(io, filename, .{}) catch |err| {
-            std.debug.print("Error opening file '{s}': {s}\n", .{ filename, @errorName(err) });
-            return;
-        };
-        defer file.close(io);
+    const filename = php_file.?;
 
-        const st = file.stat(io) catch |err| {
-            std.debug.print("Error getting file size: {s}\n", .{@errorName(err)});
-            return;
-        };
-        const contents = arena_allocator.allocSentinel(u8, st.size, 0) catch |err| {
-            std.debug.print("Error allocating memory: {s}\n", .{@errorName(err)});
-            return;
-        };
+    // 为AOT编译创建独立的Arena
+    var aot_arena = std.heap.ArenaAllocator.init(allocator);
+    defer aot_arena.deinit();
+    const aot_alloc = aot_arena.allocator();
 
-        _ = file.readPositionalAll(io, contents, 0) catch |err| {
-            std.debug.print("Error reading file: {s}\n", .{@errorName(err)});
-            return;
-        };
-        break :blk contents;
-    } else "<?php echo 42;";
-
-    // Detect syntax directive in the source code
-    const syntax_mode_module = compiler.syntax_mode;
-    const directive_result = syntax_mode_module.detectSyntaxDirective(php_code);
-    const effective_syntax_mode: SyntaxMode = if (directive_result.found and directive_result.mode != null)
-        directive_result.mode.?
-    else
-        syntax_mode;
-
-    // Check for syntax mixing if a directive was found
-    if (directive_result.found and directive_result.mode != null) {
-        const detected_mode = directive_result.mode.?;
-        // If file declares Go mode, check for PHP syntax mixing
-        if (detected_mode == .go) {
-            if (std.mem.indexOf(u8, php_code, "$") != null) {
-                std.debug.print("Error: File declares Go mode (// @syntax: go) but contains PHP-style variables ($var). Syntax mixing is not allowed.\n", .{});
-                return;
-            }
+    aot_options.input_file = filename;
+    if (aot_zig_flags.items.len > 0) {
+        const flags = try aot_alloc.alloc([]const u8, aot_zig_flags.items.len);
+        for (aot_zig_flags.items, 0..) |flag, idx| {
+            flags[idx] = try aot_alloc.dupe(u8, flag);
         }
-        // If file declares PHP mode, check for Go syntax mixing (optional, can be relaxed)
-        if (detected_mode == .php) {
-            // Check for Go-style property access (obj.prop) without ->
-            // This is a heuristic check, not comprehensive
-            var j: usize = 0;
-            while (j < php_code.len - 1) : (j += 1) {
-                if (php_code[j] == '.' and php_code[j + 1] >= 'a' and php_code[j + 1] <= 'z') {
-                    // Found potential Go-style property access
-                    // Check if it's not part of a number (e.g., 3.14)
-                    if (j == 0 or !(php_code[j - 1] >= '0' and php_code[j - 1] <= '9')) {
-                        std.debug.print("Warning: File declares PHP mode but may contain Go-style property access (obj.prop). Consider using -> instead.\n", .{});
-                        break;
-                    }
-                }
-            }
-        }
+        aot_options.extra_zig_flags = flags;
     }
+    // AOT 仅支持 PHP 语法
+    aot_options.syntax_mode = .php;
 
-    var p = try parser.Parser.initWithMode(arena_allocator, &context, php_code, effective_syntax_mode);
-    defer p.deinit();
-    const program = p.parse() catch |err| {
-        std.debug.print("Error parsing code: {s}\n", .{@errorName(err)});
-        if (context.errors.items.len > 0) {
-            for (context.errors.items) |error_item| {
-                // R-135：Deprecated 诊断非解析错误，不在此列印（成功路径统一打印）
-                if (error_item.is_deprecated) continue;
-                std.debug.print("Parse error: {s}\n", .{error_item.msg});
-            }
-        }
-        return;
+    var aot_thread_ctx = AotThreadContext{
+        .allocator = aot_alloc,
+        .io = io,
+        .cwd_dir = cwd_dir,
+        .options = aot_options,
     };
-
-    // AOT-CODEGEN-011 R-135：parse 期非致命 Deprecated 诊断（case/default 分号终结符）
-    // —— PHP 语义三模式同打；stderr 通道（PHP Deprecated 双写由 display 机制对齐，
-    // 此处单条 stderr 打印即可与 norm 对齐）
-    for (context.errors.items) |error_item| {
-        if (error_item.is_deprecated) {
-            const df = if (php_file) |f| f else "<stdin>";
-            std.debug.print("PHP Deprecated:  {s} in {s} on line {d}\n", .{ error_item.msg, df, error_item.line });
-        }
-    }
-
-    var vm_instance = try vm.VM.init(allocator);
-    vm_instance.context = &context;
-    vm_instance.setExecutionMode(execution_mode);
-    if (enable_jit) {
-        try vm_instance.setJitEnabled(true);
-    }
-    if (php_file) |filename| {
-        vm_instance.current_file = filename;
-        vm_instance.current_source = php_code; // Set source code for line number calculation
-    }
-    defer vm_instance.deinit();
-
-    const result = vm_instance.run(program) catch |err| {
-        if (err == error.Return) {
-            const ret = vm_instance.return_value orelse Value.initNull();
-            vm_instance.return_value = null;
-            const result = ret.release(allocator);
-            // Clean up global variables to prevent memory leak warnings
-            vm_instance.cleanupGlobalVariables();
-            return result;
-        }
-        // If it's a runtime exception (handled within VM but returned as error here), we just exit
-        // If it's a Zig error, we print it
-        std.debug.print("Runtime error: {s}\n", .{@errorName(err)});
-        // Clean up global variables to prevent memory leak warnings
-        vm_instance.cleanupGlobalVariables();
-        return;
-    };
-
-    // Release the final result to prevent memory leak
-    result.release(allocator);
-
-    // Clean up global variables to prevent memory leak warnings
-    vm_instance.cleanupGlobalVariables();
-
-    // Force garbage collection to clean up any remaining objects
-    // This helps prevent memory leak warnings in test scenarios
-    _ = vm_instance.memory_manager.gc.collect();
-
-    // Clean up AOT runtime library resources to prevent memory leaks
-    // Note: Only call this in interpreter mode, not in AOT compilation mode
-    // (AOT compiled binaries handle their own cleanup)
-    aot_runtime.deinitRuntime();
+    const aot_thread = try std.Thread.spawn(
+        .{ .stack_size = aot_worker_stack_size },
+        runAOTCompilationInThread,
+        .{ &aot_thread_ctx },
+    );
+    aot_thread.join();
+    try aot_thread_ctx.result;
 }
 
 /// #22 AOT-CODEGEN-004 止血：native_linker 的 generateLabelDrivenBlockRange 对
@@ -615,7 +380,6 @@ fn runAOTCompilation(allocator: std.mem.Allocator, io: std.Io, cwd_dir: std.Io.D
         }
         std.debug.print("  Optimize: {s}\n", .{options.optimize_level.toString()});
         std.debug.print("  Static link: {}\n", .{options.static_link});
-        std.debug.print("  Syntax mode: {s}\n", .{options.syntax_mode.toString()});
     }
 
     // 读取源文件
@@ -633,11 +397,6 @@ fn runAOTCompilation(allocator: std.mem.Allocator, io: std.Io, cwd_dir: std.Io.D
 
     // 检测是否需要多文件编译
     const needs_multi_file = blk: {
-        // 检测 require/include 关键字（排除字符串内的误匹配）
-        // R-2（AOT-CODEGEN-010 第四面孔）：检测必须大小写不敏感 —— `Include`/`REQUIRE` 等
-        // 合法拼写若被漏检会误走单文件编译器，而单文件 IR 层无人消费 include_stmt ⇒ 整句静默
-        //（门 H k_include/k_require 四形残面根因）。折形副本只用于本检测：字母大小写折叠
-        // 不改变前后缀/注释启发式所依赖的字符类。
         const folded_source = try allocator.dupe(u8, source);
         defer allocator.free(folded_source);
         for (folded_source) |*c| c.* = std.ascii.toLower(c.*);
@@ -645,7 +404,6 @@ fn runAOTCompilation(allocator: std.mem.Allocator, io: std.Io, cwd_dir: std.Io.D
         for (keywords) |kw| {
             var pos: usize = 0;
             while (std.mem.indexOfPos(u8, folded_source, pos, kw)) |idx| {
-                // 关键字后必须跟非字母数字下划线字符
                 const after = idx + kw.len;
                 if (after < folded_source.len) {
                     const ch = folded_source[after];
@@ -654,7 +412,6 @@ fn runAOTCompilation(allocator: std.mem.Allocator, io: std.Io, cwd_dir: std.Io.D
                         continue;
                     }
                 }
-                // 关键字前必须是行首、空白、分号或PHP标签
                 if (idx > 0) {
                     const prev = folded_source[idx - 1];
                     if (std.ascii.isAlphanumeric(prev) or prev == '_' or prev == '$' or prev == '\'' or prev == '"' or prev == '/' or prev == '*') {
@@ -662,7 +419,6 @@ fn runAOTCompilation(allocator: std.mem.Allocator, io: std.Io, cwd_dir: std.Io.D
                         continue;
                     }
                 }
-                // 检查是否在 // 注释中
                 var in_comment = false;
                 if (idx >= 2) {
                     var scan = idx - 1;
@@ -686,11 +442,8 @@ fn runAOTCompilation(allocator: std.mem.Allocator, io: std.Io, cwd_dir: std.Io.D
     };
 
     if (needs_multi_file) {
-        // 使用多文件编译器
         std.debug.print("Detected require/include statements, using multi-file compiler...\n", .{});
 
-        // 确定输出路径
-        // 宪法规则：AOT 编译产物必须以 aot_compile_{filename} 命名，防止误删 PHP 源代码
         const output_path = options.output_file orelse blk: {
             const input = options.input_file;
             if (std.mem.endsWith(u8, input, ".php")) {
@@ -736,13 +489,8 @@ fn runAOTCompilation(allocator: std.mem.Allocator, io: std.Io, cwd_dir: std.Io.D
     var context = PHPContext.init(allocator);
     defer context.deinit();
 
-    const syntax_mode = switch (options.syntax_mode) {
-        .php => SyntaxMode.php,
-        .go => SyntaxMode.go,
-    };
-
-    // R-2（AOT-CODEGEN-010）：AOT 编译路径启用关键字大小写不敏感查表（解释器/字节码路径不启用）
-    var p = try parser.Parser.initWithModeInsensitive(allocator, &context, source, syntax_mode);
+    // AOT 编译路径启用关键字大小写不敏感查表
+    var p = try parser.Parser.initWithModeInsensitive(allocator, &context, source, .php);
     defer p.deinit();
 
     // 解析源码
@@ -750,27 +498,21 @@ fn runAOTCompilation(allocator: std.mem.Allocator, io: std.Io, cwd_dir: std.Io.D
         std.debug.print("Error: Parsing failed: {s}\n", .{@errorName(err)});
         if (context.errors.items.len > 0) {
             for (context.errors.items) |error_item| {
-                // R-135：Deprecated 诊断非解析错误，不在此列印（成功路径统一打印）
                 if (error_item.is_deprecated) continue;
                 std.debug.print("Parse error: {s}\n", .{error_item.msg});
             }
         }
-        // ★F-72（工单 §57）：本函数对「编译期诊断失败」早已 `return error.CompilationFailed`（见下方 :852 一处），
-        //   而这两条解析失败支原先 `return;` ⇒ 明明印了错误却以 rc=0 退出 ⇒ 脚本化调用把解析失败当成功。
-        //   刻意**不**把 rc 对齐成 PHP 运行期的 255：那是执行进程的口径，这里是编译 CLI。
         return error.CompilationFailed;
     };
 
-    // AOT-CODEGEN-011 R-135：parse 期非致命 Deprecated 诊断（仅 AOT 编译入口打印；
-    // is_deprecated 项不计入解析失败）
+    // AOT-CODEGEN-011 R-135：parse 期非致命 Deprecated 诊断
     for (context.errors.items) |error_item| {
         if (error_item.is_deprecated) {
             std.debug.print("PHP Deprecated:  {s} in {s} on line {d}\n", .{ error_item.msg, options.input_file, error_item.line });
         }
     }
 
-    // 检查解析错误：AOT 编译模式下直接报告，不生成错误二进制
-    //（R-135：跳过 is_deprecated 诊断项——它们非解析失败）
+    // 检查解析错误
     var first_fatal: ?@TypeOf(context.errors.items[0]) = null;
     for (context.errors.items) |error_item| {
         if (!error_item.is_deprecated) {
@@ -780,7 +522,6 @@ fn runAOTCompilation(allocator: std.mem.Allocator, io: std.Io, cwd_dir: std.Io.D
     }
     if (first_fatal) |first_err| {
         std.debug.print("Error: Parse error: {s} on line {d}\n", .{ first_err.msg, first_err.line });
-        // ★F-72：同上，解析期有致命诊断 ⇒ 编译失败，不许 rc=0。
         return error.CompilationFailed;
     }
 
@@ -806,10 +547,7 @@ fn runAOTCompilation(allocator: std.mem.Allocator, io: std.Io, cwd_dir: std.Io.D
     var aot_compiler = try aot.AOTCompiler.init(allocator, io, options);
     defer aot_compiler.deinit();
 
-    // 设置源码（用于报错定位）
     try aot_compiler.setSource(source);
-
-    // 设置预解析的 AST
     try aot_compiler.setAST(context.nodes.items, string_table, root_index);
 
     // ★F-35（R-334）：strict_types 位透传（单文件编译支；多文件支在 multi_file_compiler）
@@ -865,111 +603,6 @@ fn runAOTCompilation(allocator: std.mem.Allocator, io: std.Io, cwd_dir: std.Io.D
         aot_compiler.printDiagnostics();
         return error.CompilationFailed;
     }
-}
-
-/// 生成输出 PHP 格式 Parse error 的最小二进制
-fn generateParseErrorBinary(
-    allocator: std.mem.Allocator,
-    io: std.Io,
-    cwd_dir: std.Io.Dir,
-    options: aot.CompileOptions,
-    abs_path: []const u8,
-    err_msg: []const u8,
-    line_num: u32,
-) !void {
-    const build_dir = ".zigphp_aot_build";
-    cwd_dir.createDirPath(io, build_dir) catch {};
-
-    // stdout 消息（PHP display_errors 格式，单空格）
-    const stdout_msg = try std.fmt.allocPrint(
-        allocator,
-        "\nParse error: {s} in {s} on line {d}\n",
-        .{ err_msg, abs_path, line_num },
-    );
-    defer allocator.free(stdout_msg);
-
-    // stderr 消息
-    const stderr_msg = try std.fmt.allocPrint(
-        allocator,
-        "PHP Parse error:  {s} in {s} on line {d}\n",
-        .{ err_msg, abs_path, line_num },
-    );
-    defer allocator.free(stderr_msg);
-
-    // 转义字符串中的特殊字符用于 Zig 字符串字面量
-    var aw: std.Io.Writer.Allocating = .init(allocator);
-    defer aw.deinit();
-    const w = &aw.writer;
-    try w.writeAll("const std = @import(\"std\");\n");
-    try w.writeAll("pub fn main() void {\n");
-    try w.writeAll("    const stdout = std.fs.File{ .handle = 1 };\n");
-    try w.writeAll("    const stderr = std.fs.File{ .handle = 2 };\n");
-    try w.writeAll("    stderr.writeAll(\"");
-    for (stderr_msg) |c| {
-        switch (c) {
-            '\n' => try w.writeAll("\\n"),
-            '"' => try w.writeAll("\\\""),
-            '\\' => try w.writeAll("\\\\"),
-            else => try w.writeByte(c),
-        }
-    }
-    try w.writeAll("\") catch {};\n");
-    try w.writeAll("    stdout.writeAll(\"");
-    for (stdout_msg) |c| {
-        switch (c) {
-            '\n' => try w.writeAll("\\n"),
-            '"' => try w.writeAll("\\\""),
-            '\\' => try w.writeAll("\\\\"),
-            else => try w.writeByte(c),
-        }
-    }
-    try w.writeAll("\") catch {};\n");
-    try w.writeAll("    std.process.exit(255);\n");
-    try w.writeAll("}\n");
-
-    // 写入 main.zig
-    const zig_path = try std.fs.path.join(
-        allocator,
-        &[_][]const u8{ build_dir, "main.zig" },
-    );
-    defer allocator.free(zig_path);
-    {
-        const f = try cwd_dir.createFile(io, zig_path, .{});
-        defer f.close(io);
-        var out_buf: [4096]u8 = undefined;
-        var writer = f.writer(io, &out_buf);
-        try writer.interface.writeAll(aw.writer.buffer[0..aw.writer.end]);
-        try writer.flush();
-    }
-
-    // 获取输出路径
-    const output_path = options.output_file orelse blk: {
-        const input = options.input_file;
-        if (std.mem.endsWith(u8, input, ".php")) {
-            break :blk input[0 .. input.len - 4];
-        }
-        break :blk input;
-    };
-
-    // 编译
-    const emit_arg = try std.fmt.allocPrint(
-        allocator,
-        "-femit-bin={s}",
-        .{output_path},
-    );
-    defer allocator.free(emit_arg);
-    const argv = [_][]const u8{
-        "zig", "build-exe", zig_path, emit_arg,
-    };
-
-    var child = try std.process.spawn(io, .{
-        .argv = &argv,
-        .stdout = .ignore,
-        .stderr = .ignore,
-    });
-    _ = try child.wait(io);
-
-    std.debug.print("Success: Compiled to {s}\n", .{output_path});
 }
 
 fn generateFatalErrorBinary(

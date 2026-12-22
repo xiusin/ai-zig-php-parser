@@ -121,7 +121,7 @@ fn handleArraySet(vm: *BytecodeVM, _: *CallFrame, inst: Instruction) BytecodeVM.
 
 ### 测试用例通过
 ```bash
-$ ./zig-out/bin/php-interpreter test_while.php
+$ ./zig-out/bin/php-aot test_while.php
 In loop
 After append
 Done

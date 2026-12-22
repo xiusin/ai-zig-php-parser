@@ -11,7 +11,7 @@
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-COMPILER="$ROOT/zig-out/bin/php-interpreter"
+COMPILER="$ROOT/zig-out/bin/php-aot"
 RUNS=5
 MAX_OVERHEAD="${CO_PREEMPT_MAX_OVERHEAD:-5}"
 COMPILE_TIMEOUT="${CO_PREEMPT_COMPILE_TIMEOUT:-900}"
@@ -55,7 +55,7 @@ compile_variant() {
     local tag="$1" extra="$2"
     local out="$WORK/aot_compile_bench_preempt_$tag"
     # shellcheck disable=SC2086
-    ( cd "$ROOT" && "$TIMEOUT_BIN" "$COMPILE_TIMEOUT" "$COMPILER" --compile "$WORK/bench_preempt.php" $extra --output="$out" ) >"$WORK/logs/compile_$tag.log" 2>&1
+    ( cd "$ROOT" && "$TIMEOUT_BIN" "$COMPILE_TIMEOUT" "$COMPILER" "$WORK/bench_preempt.php" $extra --output="$out" ) >"$WORK/logs/compile_$tag.log" 2>&1
     local rc=$?
     if [ "$rc" -ne 0 ] || [ ! -s "$out" ]; then
         echo "ERROR: 编译失败 tag=$tag rc=$rc（日志：$WORK/logs/compile_$tag.log）" >&2

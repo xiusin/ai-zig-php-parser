@@ -3,7 +3,7 @@
 # 与 5 项抽查（s7_baseline_spotcheck_tmp.sh）同判据，但覆盖全部 pass/*.php ⇒ 用于「先证明语料零漂移再重冻结」。
 cd /Users/wangjianjun/products/parser || exit 1
 BASELINE="fuzzy_scripts_720/baseline_main_zig_md5.tsv"
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PASS_DIR="fuzzy_scripts_720/pass"
 total=0; ok=0; diff=0; notemp=0; norow=0
 for f in "$PASS_DIR"/*.php; do
@@ -16,7 +16,7 @@ for f in "$PASS_DIR"/*.php; do
     norow=$((norow+1))
     continue
   fi
-  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --compile --no-debug-info "$f" 2>/tmp/s7_full_drift.err >/dev/null
+  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --no-debug-info "$f" 2>/tmp/s7_full_drift.err >/dev/null
   rc=$?
   d=$(awk '/preserved/ {print $NF; exit}' /tmp/s7_full_drift.err)
   if [ $rc -ne 0 ]; then

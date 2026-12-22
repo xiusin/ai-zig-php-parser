@@ -19,7 +19,7 @@ cd /Users/wangjianjun/products/parser || exit 1
 PASS_DIR="fuzzy_scripts_720/pass"
 BASELINE="fuzzy_scripts_720/baseline_main_zig_md5.tsv"
 RF_TSV="fuzzy_scripts_720/tmp/c007_rf_face_tmp.tsv"
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP_BIN="/opt/homebrew/bin/php"
 WORK="/tmp/c007_inline_only_work"
 TSV="fuzzy_scripts_720/tmp/c007_inline_only_face_tmp.tsv"
@@ -31,7 +31,7 @@ mkdir -p "$WORK"
   echo "bin_md5=$(md5 -q "$BIN")"
   echo "native_linker=$(md5 -q src/aot/native_linker.zig)/$(wc -l < src/aot/native_linker.zig | tr -d ' ')"
   echo "optimizer=$(md5 -q src/aot/optimizer.zig)"
-  echo "flags=--compile --no-debug-info --aot-enable-pass=inline --aot-inline-threshold=50"
+  echo "flags=--no-debug-info --aot-enable-pass=inline --aot-inline-threshold=50"
 } > "fuzzy_scripts_720/tmp/c007_inline_only_face_tmp_hdr.txt"
 > "$TSV"
 
@@ -74,7 +74,7 @@ for f in "$PASS_DIR"/*.php; do
 
   c_err="$WORK/${name}.cerr"
   out_bin="$WORK/aot_compile_${name}"
-  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --compile --no-debug-info \
+  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --no-debug-info \
     --aot-enable-pass=inline --aot-inline-threshold=50 --output="$out_bin" "$f" >"$c_err" 2>&1
   c_rc=$?
   tdir=$(awk '/preserved/ {print $NF; exit}' "$c_err")

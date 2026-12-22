@@ -212,13 +212,13 @@ mem2reg: Renaming variables...
 ### 测试脚本
 ```bash
 # 单个测试
-./zig-out/bin/php-interpreter --compile iflow_scripts/test_1.php
+./zig-out/bin/php-aot iflow_scripts/test_1.php
 ./test_1
 
 # 批量测试
 for i in {1..100}; do
     php_result=$(php iflow_scripts/test_$i.php 2>&1 | head -1)
-    ./zig-out/bin/php-interpreter --compile iflow_scripts/test_$i.php
+    ./zig-out/bin/php-aot iflow_scripts/test_$i.php
     aot_result=$(./test_$i 2>&1 | head -1)
     [ "$php_result" = "$aot_result" ] && echo "✅ test_$i" || echo "❌ test_$i"
 done
@@ -249,4 +249,4 @@ AOT编译器在过去几天取得了显著进展：
 
 **报告生成**: 2026-03-01 20:23:00  
 **测试环境**: macOS, Zig 0.15.2, PHP 8.4.8  
-**测试工具**: `zig-out/bin/php-interpreter --compile`
+**测试工具**: `zig-out/bin/php-aot --compile`

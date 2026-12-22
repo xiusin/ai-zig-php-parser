@@ -140,7 +140,7 @@ sequenceDiagram
 # 编译
 timeout 120 zig build
 # AOT 编译 PHP 文件
-./zig-out/bin/php-interpreter --compile --output=test_out test.php
+./zig-out/bin/php-aot --output=test_out test.php
 # 运行并与 php 输出对比
 diff <(timeout 10 ./test_out) <(timeout 10 php test.php)
 ```

@@ -26,9 +26,9 @@ def normalize(s):
 script = sys.argv[1]
 php_file = f"fuzzy_scripts_73/{script}.php"
 output_bin = f"fuzzy_scripts_73/{script}"
-interpreter = "zig-out/bin/php-interpreter"
+interpreter = "zig-out/bin/php-aot"
 
-r = subprocess.run([interpreter, "--compile", "--no-debug-info", php_file],
+r = subprocess.run([interpreter, "--no-debug-info", php_file],
                    capture_output=True, text=True, timeout=60)
 if r.returncode != 0:
     print(f"COMPILE_FAIL")

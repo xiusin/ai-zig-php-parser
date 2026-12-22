@@ -2,7 +2,7 @@
 # REF-004 H 触发面定价（第二步）：逐枚语料脚本编译并跑调用点分类器，实测 `&null_val` 回落支的运行时可达面。
 # 分类器：c004_hface_analyze_tmp.py（只读生成码，零源码改动）
 cd /Users/wangjianjun/products/parser || exit 1
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PASS_DIR="fuzzy_scripts_720/pass"
 AN="fuzzy_scripts_720/tmp/c004_hface_analyze_tmp.py"
 OUT="fuzzy_scripts_720/tmp/c004_hface2_tmp.tsv"
@@ -21,7 +21,7 @@ for name in f042_array_functions_full f044_json_deepops_merge_diff \
             f177_graph_traversal_dfs_bfs; do
   t0=$(date +%s)
   f="$PASS_DIR/$name.php"
-  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --compile --no-debug-info "$f" 2>"$ERR" >/dev/null
+  ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --no-debug-info "$f" 2>"$ERR" >/dev/null
   rc=$?
   d=$(awk '/preserved/ {print $NF; exit}' "$ERR")
   if [ $rc -ne 0 ] || [ -z "$d" ] || [ ! -f "$d/main.zig" ]; then

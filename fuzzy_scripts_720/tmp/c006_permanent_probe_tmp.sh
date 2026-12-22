@@ -15,7 +15,7 @@ for f in $probes; do
   name=$(basename "$src" .php)
   total=0
   for run in 1 2 3; do
-    out=$(ZIGPHP_AOT_KEEP_TEMP=1 timeout 300 ./zig-out/bin/aotc --compile "$src" 2>/dev/null | tail -1)
+    out=$(ZIGPHP_AOT_KEEP_TEMP=1 timeout 300 ./zig-out/bin/aotc "$src" 2>/dev/null | tail -1)
     [ -z "$out" ] && { echo "NOBIN|$f"; break; }
     d="$TMP/${name}_run${run}"
     if [ -d "$d" ] && [ -f "$d/main.zig" ]; then

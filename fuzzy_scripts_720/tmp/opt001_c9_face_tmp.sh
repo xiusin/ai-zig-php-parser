@@ -35,7 +35,7 @@
 # 铁律：禁止删除任何 .php 源；编译产物一律 aot_compile_*；每臂 IR/生成码用完即删；全部命令带 timeout。
 cd /Users/wangjianjun/products/parser || exit 1
 
-BIN="zig-out/bin/php-interpreter"
+BIN="zig-out/bin/php-aot"
 PHP_BIN="/opt/homebrew/bin/php"
 SRC_DIR="fuzzy_scripts_720/pass"
 TMP_DIR="fuzzy_scripts_720/tmp"
@@ -81,7 +81,7 @@ for n in $names; do
       li5)   fl="--aot-enable-pass=licm --aot-max-iterations=5" ;;
       li5nc) fl="--aot-enable-pass=licm --aot-max-iterations=5 --aot-disable-pass=cfg-cleanup" ;;
     esac
-    ZIGPHP_AOT_KEEP_TEMP=0 timeout 300 "$BIN" --compile --no-debug-info --no-link $fl \
+    ZIGPHP_AOT_KEEP_TEMP=0 timeout 300 "$BIN" --no-debug-info --no-link $fl \
       --output="$WORK1/aot_compile_${n}_${arm}" \
       --emit-ir="$WORK1/ir_${n}_${arm}.txt" --dump-zig-path="$WORK1/zig_${n}_${arm}.txt" \
       "$src" >"$WORK1/${n}_${arm}.cerr" 2>&1
@@ -188,7 +188,7 @@ for n in $L2NAMES; do
       li5nc) fl="--aot-enable-pass=licm --aot-max-iterations=5 --aot-disable-pass=cfg-cleanup" ;;
     esac
     out="$WORK2/aot_compile_${n}_${arm}"; cerr="$WORK2/${n}_${arm}.cerr"
-    ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --compile --no-debug-info $fl --output="$out" "$f" >"$cerr" 2>&1
+    ZIGPHP_AOT_KEEP_TEMP=1 timeout 600 "$BIN" --no-debug-info $fl --output="$out" "$f" >"$cerr" 2>&1
     c_rc=$?
     tdir=$(awk '/preserved/ {print $NF; exit}' "$cerr")
     gen="NOTEMP"
