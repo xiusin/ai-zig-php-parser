@@ -8489,8 +8489,15 @@ pub const IRGenerator = struct {
                     }
                 }
                 // 非用户定义函数：回退到全局名
+                // ★修复：如果 base_name 以 php_ 开头，保留完整命名空间名，
+                //   避免 native_linker 的 isBuiltinFunction 仅凭 php_ 前缀
+                //   误判为内置函数（如 Illuminate\Support\php_binary）。
                 if (!is_user_func) {
-                    func_name = base_name;
+                    if (std.mem.startsWith(u8, base_name, "php_")) {
+                        // 保留完整命名空间名，让 native_linker 走未定义函数路径
+                    } else {
+                        func_name = base_name;
+                    }
                 }
             }
         }

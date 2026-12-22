@@ -4768,8 +4768,21 @@ const builtin_function_map = std.StaticStringMap(BuiltinFn).initComptime(.{
     .{ "shmop_close", wrapBuiltin_shmop_close },
     .{ "shmop_open", wrapBuiltin_shmop_open },
     .{ "socket_close", wrapBuiltin_socket_close },
+    .{ "socket_create", wrapBuiltin_socket_create },
+    .{ "socket_bind", wrapBuiltin_socket_bind },
+    .{ "socket_listen", wrapBuiltin_socket_listen },
+    .{ "socket_accept", wrapBuiltin_socket_accept },
+    .{ "socket_read", wrapBuiltin_socket_read },
+    .{ "socket_write", wrapBuiltin_socket_write },
+    .{ "socket_set_nonblock", wrapBuiltin_socket_set_nonblock },
+    .{ "socket_set_block", wrapBuiltin_socket_set_block },
+    .{ "socket_last_error", wrapBuiltin_socket_last_error },
+    .{ "socket_strerror", wrapBuiltin_socket_strerror },
+    .{ "socket_set_option", wrapBuiltin_socket_set_option },
     .{ "socket_create_pair", wrapBuiltin_socket_create_pair },
     .{ "stream_socket_pair", wrapBuiltin_stream_socket_pair },
+    .{ "stream_socket_server", wrapBuiltin_stream_socket_server },
+    .{ "stream_socket_accept", wrapBuiltin_stream_socket_accept },
     .{ "stream_register_wrapper", wrapBuiltin_stream_register_wrapper },
     .{ "stream_wrapper_register", wrapBuiltin_stream_wrapper_register },
 
@@ -7230,10 +7243,103 @@ fn wrapBuiltin_socket_create_pair(ctx: Value, args: []const Value, allocator: Al
     return php_socket_create_pair(args[0], args[1], args[2], args[3], allocator);
 }
 
+fn wrapBuiltin_socket_create(ctx: Value, args: []const Value, allocator: Allocator) !Value {
+    _ = ctx;
+    _ = allocator;
+    if (args.len < 3) return error.InvalidArgumentCount;
+    return php_socket_create(args[0], args[1], args[2]);
+}
+
+fn wrapBuiltin_socket_bind(ctx: Value, args: []const Value, allocator: Allocator) !Value {
+    _ = ctx;
+    _ = allocator;
+    if (args.len < 2) return error.InvalidArgumentCount;
+    const port = if (args.len > 2) args[2] else Value.initInt(0);
+    return php_socket_bind(args[0], args[1], port);
+}
+
+fn wrapBuiltin_socket_listen(ctx: Value, args: []const Value, allocator: Allocator) !Value {
+    _ = ctx;
+    _ = allocator;
+    if (args.len < 1) return error.InvalidArgumentCount;
+    const backlog = if (args.len > 1) args[1] else Value.initInt(0);
+    return php_socket_listen(args[0], backlog);
+}
+
+fn wrapBuiltin_socket_accept(ctx: Value, args: []const Value, allocator: Allocator) !Value {
+    _ = ctx;
+    _ = allocator;
+    if (args.len < 1) return error.InvalidArgumentCount;
+    return php_socket_accept(args[0]);
+}
+
+fn wrapBuiltin_socket_read(ctx: Value, args: []const Value, allocator: Allocator) !Value {
+    _ = ctx;
+    if (args.len < 2) return error.InvalidArgumentCount;
+    return php_socket_read(args[0], args[1], allocator);
+}
+
+fn wrapBuiltin_socket_write(ctx: Value, args: []const Value, allocator: Allocator) !Value {
+    _ = ctx;
+    _ = allocator;
+    if (args.len < 2) return error.InvalidArgumentCount;
+    const length = if (args.len > 2) args[2] else Value.initInt(0);
+    return php_socket_write(args[0], args[1], length);
+}
+
+fn wrapBuiltin_socket_set_nonblock(ctx: Value, args: []const Value, allocator: Allocator) !Value {
+    _ = ctx;
+    _ = allocator;
+    if (args.len < 1) return error.InvalidArgumentCount;
+    return php_socket_set_nonblock(args[0]);
+}
+
+fn wrapBuiltin_socket_set_block(ctx: Value, args: []const Value, allocator: Allocator) !Value {
+    _ = ctx;
+    _ = allocator;
+    if (args.len < 1) return error.InvalidArgumentCount;
+    return php_socket_set_block(args[0]);
+}
+
+fn wrapBuiltin_socket_last_error(ctx: Value, args: []const Value, allocator: Allocator) !Value {
+    _ = ctx;
+    _ = allocator;
+    const fd = if (args.len > 0) args[0] else Value.initNull();
+    return php_socket_last_error(fd);
+}
+
+fn wrapBuiltin_socket_strerror(ctx: Value, args: []const Value, allocator: Allocator) !Value {
+    _ = ctx;
+    if (args.len < 1) return error.InvalidArgumentCount;
+    return php_socket_strerror(args[0], allocator);
+}
+fn wrapBuiltin_socket_set_option(ctx: Value, args: []const Value, allocator: Allocator) !Value {
+    _ = ctx;
+    _ = allocator;
+    if (args.len < 4) return error.InvalidArgumentCount;
+    return php_socket_set_option(args[0], args[1], args[2], args[3]);
+}
+
 fn wrapBuiltin_stream_socket_pair(ctx: Value, args: []const Value, allocator: Allocator) !Value {
     _ = ctx;
     if (args.len < 3) return error.InvalidArgumentCount;
     return php_stream_socket_pair(args[0], args[1], args[2], allocator);
+}
+
+fn wrapBuiltin_stream_socket_server(ctx: Value, args: []const Value, allocator: Allocator) !Value {
+    _ = ctx;
+    if (args.len < 1) return error.InvalidArgumentCount;
+    const ec = if (args.len > 1) args[1] else Value.initNull();
+    const em = if (args.len > 2) args[2] else Value.initNull();
+    const fl = if (args.len > 3) args[3] else Value.initInt(0);
+    const ctx_v = if (args.len > 4) args[4] else Value.initNull();
+    return php_stream_socket_server(args[0], ec, em, fl, ctx_v, allocator);
+}
+
+fn wrapBuiltin_stream_socket_accept(ctx: Value, args: []const Value, allocator: Allocator) !Value {
+    _ = ctx;
+    if (args.len < 1) return error.InvalidArgumentCount;
+    return php_stream_socket_accept(args[0], allocator);
 }
 
 fn wrapBuiltin_stream_register_wrapper(ctx: Value, args: []const Value, allocator: Allocator) !Value {
@@ -10628,6 +10734,104 @@ fn q4WrapSocketStream(fd: std.posix.fd_t, allocator: Allocator) ?Value {
     res.uri = "";
     res.mode = allocator.dupe(u8, "r+") catch "";
     return Value.initResource(res);
+}
+
+/// stream_socket_server - 创建 TCP 服务器并返回 stream resource
+/// PHP: stream_socket_server(string $address, int &$error_code = null, string &$error_message = null, int $flags = STREAM_SERVER_BIND | STREAM_SERVER_LISTEN, ?Resource $context = null): resource|false
+pub fn php_stream_socket_server(address_val: Value, error_code_val: Value, error_message_val: Value, flags_val: Value, context_val: Value, allocator: Allocator) !Value {
+    _ = error_code_val;
+    _ = error_message_val;
+    _ = flags_val;
+    _ = context_val;
+    if (!address_val.isString()) return Value.initBool(false);
+    const addr_str = address_val.asString().data;
+
+    // 解析 "tcp://127.0.0.1:8080" 或 "0.0.0.0:8080" 格式
+    var host: []const u8 = "0.0.0.0";
+    var port: u16 = 0;
+    var addr_data = addr_str;
+
+    // 去掉协议前缀
+    if (std.mem.startsWith(u8, addr_data, "tcp://")) {
+        addr_data = addr_data[6..];
+    } else if (std.mem.startsWith(u8, addr_data, "ssl://")) {
+        addr_data = addr_data[6..];
+    }
+
+    // 分割 host:port
+    if (std.mem.lastIndexOfScalar(u8, addr_data, ':')) |colon_pos| {
+        host = addr_data[0..colon_pos];
+        const port_str = addr_data[colon_pos + 1..];
+        port = std.fmt.parseInt(u16, port_str, 10) catch return Value.initBool(false);
+    } else {
+        return Value.initBool(false);
+    }
+
+    // 创建 socket
+    const fd = c_socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return Value.initBool(false);
+
+    // 设置 SO_REUSEADDR
+    var reuse: c_int = 1;
+    _ = c_setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, @sizeOf(c_int));
+
+    // 绑定
+    var addr: SockaddrIn = .{};
+    addr.family = AF_INET;
+    addr.port = std.mem.nativeToBig(u16, port);
+    var ip_parts = std.mem.splitScalar(u8, host, '.');
+    var ip_bytes: [4]u8 = .{ 0, 0, 0, 0 };
+    var i: usize = 0;
+    while (ip_parts.next()) |part| : (i += 1) {
+        if (i >= 4) { _ = close(fd); return Value.initBool(false); }
+        ip_bytes[i] = std.fmt.parseInt(u8, part, 10) catch { _ = close(fd); return Value.initBool(false); };
+    }
+    if (i != 4) { _ = close(fd); return Value.initBool(false); }
+    addr.addr = @bitCast(ip_bytes);
+
+    if (c_bind(fd, @ptrCast(&addr), @sizeOf(SockaddrIn)) != 0) {
+        _ = close(fd);
+        return Value.initBool(false);
+    }
+
+    // 监听
+    if (c_listen(fd, 128) != 0) {
+        _ = close(fd);
+        return Value.initBool(false);
+    }
+
+    // 包装为 stream resource（阻塞模式）
+    const handle = allocator.create(std.Io.File) catch {
+        _ = close(fd);
+        return Value.initBool(false);
+    };
+    handle.* = .{ .handle = fd, .flags = .{ .nonblocking = true } };
+    const res = allocator.create(Value.PHPResource) catch {
+        handle.close(getIo());
+        allocator.destroy(handle);
+        return Value.initBool(false);
+    };
+    res.* = .{ .ref_count = 1, .file_handle = handle, .type_name = "stream", .wait_mode = .blocking, .sock = true, .read_timeout_ms = 60_000 };
+    res.uri = allocator.dupe(u8, addr_str) catch "";
+    res.mode = allocator.dupe(u8, "r+") catch "";
+    return Value.initResource(res);
+}
+
+/// stream_socket_accept - 接受连接并返回 stream resource
+/// PHP: stream_socket_accept(Resource $server_socket, float $timeout = ini_get("default_socket_timeout"), ?string $peer_name = null): resource|false
+pub fn php_stream_socket_accept(server_val: Value, allocator: Allocator) !Value {
+    if (!server_val.isResource()) return Value.initBool(false);
+    const res = server_val.asResource();
+    if (res.file_handle == null) return Value.initBool(false);
+    const server_fd: c_int = @intCast(res.file_handle.?.handle);
+
+    const client_fd = c_accept(server_fd, null, null);
+    if (client_fd < 0) return Value.initBool(false);
+
+    return q4WrapSocketStream(@intCast(client_fd), allocator) orelse {
+        _ = close(client_fd);
+        return Value.initBool(false);
+    };
 }
 
 /// ★R-275：文件系统失败文案（PHP 措辞的公共 reason 表）。
@@ -42177,6 +42381,162 @@ pub fn php_socket_close(fd_val: Value) !Value {
     const fd: c_int = @intCast(fd_val.toInt());
     _ = close(fd);
     return Value.initBool(true);
+}
+
+// ============================================================================
+// TCP Socket 服务器函数（AOT Web Server 支撑）
+// ============================================================================
+
+// libc socket 函数声明（使用 @extern 指定真实符号名，避免命名冲突）
+const c_socket: *const fn (domain: c_int, sock_type: c_int, protocol: c_int) callconv(.c) c_int = @extern(*const fn (domain: c_int, sock_type: c_int, protocol: c_int) callconv(.c) c_int, .{ .name = "socket" });
+const c_bind: *const fn (fd: c_int, addr: *const anyopaque, addr_len: c_uint) callconv(.c) c_int = @extern(*const fn (fd: c_int, addr: *const anyopaque, addr_len: c_uint) callconv(.c) c_int, .{ .name = "bind" });
+const c_listen: *const fn (fd: c_int, backlog: c_int) callconv(.c) c_int = @extern(*const fn (fd: c_int, backlog: c_int) callconv(.c) c_int, .{ .name = "listen" });
+const c_accept: *const fn (fd: c_int, addr: ?*anyopaque, addr_len: ?*c_uint) callconv(.c) c_int = @extern(*const fn (fd: c_int, addr: ?*anyopaque, addr_len: ?*c_uint) callconv(.c) c_int, .{ .name = "accept" });
+const c_setsockopt: *const fn (fd: c_int, level: c_int, name: c_int, val: *const anyopaque, val_len: c_uint) callconv(.c) c_int = @extern(*const fn (fd: c_int, level: c_int, name: c_int, val: *const anyopaque, val_len: c_uint) callconv(.c) c_int, .{ .name = "setsockopt" });
+const c_fcntl: *const fn (fd: c_int, cmd: c_int, ...) callconv(.c) c_int = @extern(*const fn (fd: c_int, cmd: c_int, ...) callconv(.c) c_int, .{ .name = "fcntl" });
+
+const AF_INET: c_int = 2;
+const SOCK_STREAM: c_int = 1;
+const SOL_SOCKET: c_int = 0xffff;
+const SO_REUSEADDR: c_int = 0x0004;
+const F_GETFL: c_int = 3;
+const F_SETFL: c_int = 4;
+const O_NONBLOCK: c_int = 0o4000;
+
+/// sockaddr_in 结构 (IPv4)
+const SockaddrIn = extern struct {
+    family: u16 = AF_INET,
+    port: u16 = 0,
+    addr: u32 = 0,
+    zero: [8]u8 = .{ 0, 0, 0, 0, 0, 0, 0, 0 },
+};
+
+/// socket_create - 创建 TCP/UDP socket
+pub fn php_socket_create(domain_val: Value, type_val: Value, protocol_val: Value) !Value {
+    const domain: c_int = @intCast(domain_val.toInt());
+    const sock_type: c_int = @intCast(type_val.toInt());
+    const protocol: c_int = @intCast(protocol_val.toInt());
+    const fd = c_socket(domain, sock_type, protocol);
+    if (fd < 0) return Value.initBool(false);
+    return Value.initInt(@intCast(fd));
+}
+
+/// socket_bind - 绑定地址到 socket
+pub fn php_socket_bind(fd_val: Value, address_val: Value, port_val: Value) !Value {
+    const fd: c_int = @intCast(fd_val.toInt());
+    const port: u16 = @intCast(port_val.toInt());
+    if (!address_val.isString()) return Value.initBool(false);
+    const addr_data = address_val.asString().data;
+
+    // 解析 IP 地址
+    var addr: SockaddrIn = .{};
+    addr.family = AF_INET;
+    addr.port = std.mem.nativeToBig(u16, port);
+
+    // 简单解析 "127.0.0.1" 格式
+    var ip_parts = std.mem.splitScalar(u8, addr_data, '.');
+    var ip_bytes: [4]u8 = .{ 0, 0, 0, 0 };
+    var i: usize = 0;
+    while (ip_parts.next()) |part| : (i += 1) {
+        if (i >= 4) return Value.initBool(false);
+        ip_bytes[i] = std.fmt.parseInt(u8, part, 10) catch return Value.initBool(false);
+    }
+    if (i != 4) return Value.initBool(false);
+    addr.addr = @bitCast(ip_bytes);
+
+    const ret = c_bind(fd, @ptrCast(&addr), @sizeOf(SockaddrIn));
+    if (ret != 0) return Value.initBool(false);
+    return Value.initBool(true);
+}
+
+/// socket_listen - 监听 socket 连接
+pub fn php_socket_listen(fd_val: Value, backlog_val: Value) !Value {
+    const fd: c_int = @intCast(fd_val.toInt());
+    const backlog: c_int = @intCast(backlog_val.toInt());
+    const ret = c_listen(fd, backlog);
+    if (ret != 0) return Value.initBool(false);
+    return Value.initBool(true);
+}
+
+/// socket_accept - 接受 socket 连接
+pub fn php_socket_accept(fd_val: Value) !Value {
+    const fd: c_int = @intCast(fd_val.toInt());
+    const client_fd = c_accept(fd, null, null);
+    if (client_fd < 0) return Value.initBool(false);
+    return Value.initInt(@intCast(client_fd));
+}
+
+/// socket_read - 从 socket 读取数据
+pub fn php_socket_read(fd_val: Value, length_val: Value, allocator: Allocator) !Value {
+    const fd: c_int = @intCast(fd_val.toInt());
+    const max_len: usize = @intCast(length_val.toInt());
+    if (max_len == 0) return Value.initString(try PHPString.init(allocator, ""));
+    var buf = try allocator.alloc(u8, max_len);
+    defer allocator.free(buf);
+    const n = std.c.read(fd, buf.ptr, buf.len);
+    if (n <= 0) return Value.initBool(false);
+    return Value.initString(try PHPString.init(allocator, buf[0..@intCast(n)]));
+}
+
+/// socket_write - 向 socket 写入数据
+pub fn php_socket_write(fd_val: Value, data_val: Value, length_val: Value) !Value {
+    const fd: c_int = @intCast(fd_val.toInt());
+    if (!data_val.isString()) return Value.initBool(false);
+    const data = data_val.asString().data;
+    const write_len: usize = if (length_val.toInt() > 0) @min(@as(usize, @intCast(length_val.toInt())), data.len) else data.len;
+    const n = std.c.write(fd, data[0..write_len].ptr, write_len);
+    if (n < 0) return Value.initBool(false);
+    return Value.initInt(@intCast(n));
+}
+
+/// socket_set_nonblock - 设置 socket 为非阻塞模式
+pub fn php_socket_set_nonblock(fd_val: Value) !Value {
+    const fd: c_int = @intCast(fd_val.toInt());
+    const flags = c_fcntl(fd, F_GETFL, @as(c_int, 0));
+    if (flags < 0) return Value.initBool(false);
+    const ret = c_fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    if (ret != 0) return Value.initBool(false);
+    return Value.initBool(true);
+}
+
+/// socket_set_block - 设置 socket 为阻塞模式
+pub fn php_socket_set_block(fd_val: Value) !Value {
+    const fd: c_int = @intCast(fd_val.toInt());
+    const flags = c_fcntl(fd, F_GETFL, @as(c_int, 0));
+    if (flags < 0) return Value.initBool(false);
+    const ret = c_fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+    if (ret != 0) return Value.initBool(false);
+    return Value.initBool(true);
+}
+
+/// socket_last_error - 获取最后一次 socket 错误
+pub fn php_socket_last_error(fd_val: Value) !Value {
+    _ = fd_val;
+    return Value.initInt(0);
+}
+
+/// socket_strerror - 获取 socket 错误描述
+pub fn php_socket_strerror(errno_val: Value, allocator: Allocator) !Value {
+    _ = errno_val;
+    return Value.initString(try PHPString.init(allocator, "Unknown error"));
+}
+
+/// socket_set_option - 设置 socket 选项
+/// PHP: socket_set_option(Socket $socket, int $level, int $name, int|string $value): bool
+pub fn php_socket_set_option(fd_val: Value, level_val: Value, name_val: Value, value_val: Value) !Value {
+    const fd: c_int = @intCast(fd_val.toInt());
+    const level: c_int = @intCast(level_val.toInt());
+    const name: c_int = @intCast(name_val.toInt());
+
+    if (value_val.isString()) {
+        const data = value_val.asString().data;
+        const ret = c_setsockopt(fd, level, name, data.ptr, @intCast(data.len));
+        return Value.initBool(ret == 0);
+    }
+
+    var val: c_int = @intCast(value_val.toInt());
+    const ret = c_setsockopt(fd, level, name, &val, @sizeOf(c_int));
+    return Value.initBool(ret == 0);
 }
 
 // ============================================================================

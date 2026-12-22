@@ -4842,7 +4842,7 @@ pub const NativeLinker = struct {
     fn isBuiltinFunction(self: *const Self, func_name: []const u8) bool {
         _ = self;
 
-        // 已经是php_前缀的是内置函数
+        // php_ 前缀的是内置函数或 IR 内部 helper
         if (std.mem.startsWith(u8, func_name, "php_")) return true;
         return builtinInfo(func_name) != null;
     }
@@ -5700,10 +5700,23 @@ pub const NativeLinker = struct {
         .{ "shmop_open", bi(.{ .runtime_name = "php_shmop_open", .needs_allocator = true }) },
         .{ "shmop_close", bi(.{ .runtime_name = "php_shmop_close", .needs_allocator = false }) },
         // Socket 函数
+        .{ "socket_create", bi(.{ .runtime_name = "php_socket_create", .needs_allocator = false }) },
+        .{ "socket_bind", bi(.{ .runtime_name = "php_socket_bind", .needs_allocator = false, .handler_params = 3, .optional_defaults = &.{"runtime.Value.initInt(0)"} }) },
+        .{ "socket_listen", bi(.{ .runtime_name = "php_socket_listen", .needs_allocator = false, .handler_params = 2, .optional_defaults = &.{"runtime.Value.initInt(0)"} }) },
+        .{ "socket_accept", bi(.{ .runtime_name = "php_socket_accept", .needs_allocator = false }) },
+        .{ "socket_read", bi(.{ .runtime_name = "php_socket_read", .needs_allocator = true, .handler_params = 2, .optional_defaults = &.{"runtime.Value.initInt(4096)"} }) },
+        .{ "socket_write", bi(.{ .runtime_name = "php_socket_write", .needs_allocator = false, .handler_params = 3, .optional_defaults = &.{"runtime.Value.initInt(0)"} }) },
+        .{ "socket_set_nonblock", bi(.{ .runtime_name = "php_socket_set_nonblock", .needs_allocator = false }) },
+        .{ "socket_set_block", bi(.{ .runtime_name = "php_socket_set_block", .needs_allocator = false }) },
+        .{ "socket_last_error", bi(.{ .runtime_name = "php_socket_last_error", .needs_allocator = false, .handler_params = 1, .optional_defaults = &.{"runtime.Value.initNull()"} }) },
+        .{ "socket_strerror", bi(.{ .runtime_name = "php_socket_strerror", .needs_allocator = true }) },
+        .{ "socket_set_option", bi(.{ .runtime_name = "php_socket_set_option", .needs_allocator = false }) },
         .{ "socket_create_pair", bi(.{ .runtime_name = "php_socket_create_pair", .needs_allocator = true }) },
         .{ "socket_close", bi(.{ .runtime_name = "php_socket_close", .needs_allocator = false }) },
         // ★M2-2：socketpair 的流资源面（fread/fwrite 同一套分派；NetPoller 让出探针通道）
         .{ "stream_socket_pair", bi(.{ .runtime_name = "php_stream_socket_pair", .needs_allocator = true }) },
+        .{ "stream_socket_server", bi(.{ .runtime_name = "php_stream_socket_server", .needs_allocator = true, .handler_params = 5, .optional_defaults = &.{ "runtime.Value.initNull()", "runtime.Value.initNull()", "runtime.Value.initInt(0)", "runtime.Value.initNull()" } }) },
+        .{ "stream_socket_accept", bi(.{ .runtime_name = "php_stream_socket_accept", .needs_allocator = true }) },
 
         // 异常处理函数
         .{ "throwThrowable", bi(.{ .runtime_name = "throwThrowable", .needs_allocator = true }) },
@@ -8478,12 +8491,38 @@ fn codeBracesBalanced(src: []const u8) bool {
                     std.mem.startsWith(u8, lbl, "coalesce_") or
                     std.mem.startsWith(u8, lbl, "if_merge_") or
                     std.mem.startsWith(u8, lbl, "if_then_") or
-                    std.mem.startsWith(u8, lbl, "if_else_"))
+                    std.mem.startsWith(u8, lbl, "if_else_") or
+                    std.mem.startsWith(u8, lbl, "foreach_") or
+                    std.mem.startsWith(u8, lbl, "while_") or
+                    std.mem.startsWith(u8, lbl, "do_") or
+                    std.mem.startsWith(u8, lbl, "wb_do_") or
+                    std.mem.startsWith(u8, lbl, "wb_cont_") or
+                    std.mem.startsWith(u8, lbl, "for_cond_") or
+                    std.mem.startsWith(u8, lbl, "for_body_") or
+                    std.mem.startsWith(u8, lbl, "for_increment_") or
+                    std.mem.startsWith(u8, lbl, "for_cleanup_") or
+                    std.mem.startsWith(u8, lbl, "for_exit_"))
                 {
                     has_unprocessed = true;
                     self.return_generated = false;
                     self.break_generated = false;
-                    try self.generateLabelDrivenBlockRange(writer, func, bi_b, bi_b + 1, filtered_cleanup.items, &processed, &loop_label_counter, "    ");
+                    // 对于循环块（foreach/while/do），需要给足搜索范围让生成器找到
+                    // body/increment/cleanup/exit 等后续块；否则 end_idx=bi_b+1 会导致
+                    // generateForeachFromLabels 搜索失败，cond 块不被标记为 processed。
+                    const bail_end = if (std.mem.startsWith(u8, lbl, "foreach_") or
+                        std.mem.startsWith(u8, lbl, "while_") or
+                        std.mem.startsWith(u8, lbl, "do_") or
+                        std.mem.startsWith(u8, lbl, "wb_do_") or
+                        std.mem.startsWith(u8, lbl, "wb_cont_") or
+                        std.mem.startsWith(u8, lbl, "for_cond_") or
+                        std.mem.startsWith(u8, lbl, "for_body_") or
+                        std.mem.startsWith(u8, lbl, "for_increment_") or
+                        std.mem.startsWith(u8, lbl, "for_cleanup_") or
+                        std.mem.startsWith(u8, lbl, "for_exit_"))
+                        func.blocks.items.len
+                    else
+                        bi_b + 1;
+                    try self.generateLabelDrivenBlockRange(writer, func, bi_b, bail_end, filtered_cleanup.items, &processed, &loop_label_counter, "    ");
                 }
             }
         }
