@@ -213,6 +213,12 @@ pub const Parser = struct {
             self.nextToken();
             return t;
         }
+        // PHP 语义：?> 充当语句终止符（等价于 ;）
+        if (tag == .semicolon and self.curr.tag == .t_close_tag) {
+            const t = self.curr;
+            self.nextToken();
+            return t;
+        }
         // PHP 风格错误：unexpected <actual>, expecting <expected>
         const actual_desc = self.describeToken(self.curr);
         const expected_desc = tagToExpected(tag);

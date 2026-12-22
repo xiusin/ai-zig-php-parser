@@ -73,6 +73,10 @@ pub const Lexer = struct {
                         self.state = .script;
                         return .{ .tag = .t_open_tag, .loc = .{ .start = start, .end = self.pos } };
                     }
+                    // 扫描 inline HTML：跳过当前字符（可能是 < 但不是 <?php），
+                    // 然后扫描到下一个 < 或文件末尾。
+                    // ★修复：原实现不跳过当前 <，导致 < 开头的 HTML 无限返回空 token。
+                    self.pos += 1;
                     while (self.pos < self.buffer.len and self.buffer[self.pos] != '<') self.pos += 1;
                     return .{ .tag = .t_inline_html, .loc = .{ .start = start, .end = self.pos } };
                 },
@@ -119,7 +123,10 @@ pub const Lexer = struct {
             '%' => if (self.match('=')) .{ .tag = .percent_equal, .loc = .{ .start = start, .end = self.pos } } else .{ .tag = .percent, .loc = .{ .start = start, .end = self.pos } },
             '^' => if (self.match('=')) .{ .tag = .caret_equal, .loc = .{ .start = start, .end = self.pos } } else .{ .tag = .caret, .loc = .{ .start = start, .end = self.pos } },
             '~' => .{ .tag = .tilde, .loc = .{ .start = start, .end = self.pos } },
-            '?' => if (self.match('>')) .{ .tag = .t_close_tag, .loc = .{ .start = start, .end = self.pos } } else if (self.match('?')) (if (self.match('=')) .{ .tag = .double_question_equal, .loc = .{ .start = start, .end = self.pos } } else .{ .tag = .double_question, .loc = .{ .start = start, .end = self.pos } }) else if (self.match('-')) {
+            '?' => if (self.match('>')) blk: {
+                    self.state = .initial;
+                    break :blk .{ .tag = .t_close_tag, .loc = .{ .start = start, .end = self.pos } };
+                } else if (self.match('?')) (if (self.match('=')) .{ .tag = .double_question_equal, .loc = .{ .start = start, .end = self.pos } } else .{ .tag = .double_question, .loc = .{ .start = start, .end = self.pos } }) else if (self.match('-')) {
                 // Check for ?-> (safe arrow in PHP mode)
                 if (self.match('>')) {
                     return .{ .tag = .safe_arrow, .loc = .{ .start = start, .end = self.pos } };
