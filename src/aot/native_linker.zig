@@ -24099,21 +24099,18 @@ fn codeBracesBalanced(src: []const u8) bool {
             .type_check => |op| {
                 try used_regs.append(self.allocator, op.value.id);
             },
-            // call 可能消费参数（如 php_array_iter_free），不释放 args；
-            // 例外：属性数组写族内部对 value 只 retain 进容器 ⇒ value 寄存器这份独立可放；
-            //   ★AOT-CODEGEN-017 续：接收者 obj（args[0]）同理——getGlobal 临时判死即还应。
+            // AOT-CODEGEN-026: call args are borrowed (bitwise copy); releasing caller ref after call is safe.
             .call => |op| {
-                if (propertyArrayWriteValueArg(op.func_name)) |arg_idx| {
-                    if (arg_idx < op.args.len) {
-                        try used_regs.append(self.allocator, op.args[arg_idx].id);
-                    }
-                    if (op.args.len > 0) {
-                        try used_regs.append(self.allocator, op.args[0].id);
-                    }
+                for (op.args) |arg| {
+                    try used_regs.append(self.allocator, arg.id);
                 }
             },
-            // call_indirect 可能消费参数，不释放
-            .call_indirect => {},
+            .call_indirect => |op| {
+                try used_regs.append(self.allocator, op.func_ptr.id);
+                for (op.args) |arg| {
+                    try used_regs.append(self.allocator, arg.id);
+                }
+            },
             // load 的 ptr 被结果引用（bitwise copy），不释放
             .load => {},
             // store 的 ptr 被修改（mem2reg），不释放 ptr；
