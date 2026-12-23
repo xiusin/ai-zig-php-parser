@@ -4901,7 +4901,10 @@ fn objectIssetByName(obj_val: Value, prop_name: []const u8) !bool {
                     const args = [_]Value{name_val};
                     const guard = ClassContext.init(meta, lookup.owner);
                     defer guard.deinit();
-                    const result = try lookup.method.func(resolved, &args, runtime_allocator);
+                    const result = lookup.method.func(resolved, &args, runtime_allocator) catch |err| {
+        if (hasException()) return false;
+        return err;
+    };
                     defer result.release(runtime_allocator);
                     return result.toBool();
                 }
@@ -4928,7 +4931,10 @@ fn objectIssetByName(obj_val: Value, prop_name: []const u8) !bool {
                 const args = [_]Value{name_val};
                 const guard = ClassContext.init(meta, lookup.owner);
                 defer guard.deinit();
-                const result = try lookup.method.func(resolved, &args, runtime_allocator);
+                const result = lookup.method.func(resolved, &args, runtime_allocator) catch |err| {
+        if (hasException()) return false;
+        return err;
+    };
                 defer result.release(runtime_allocator);
                 return result.toBool();
             }
@@ -4972,7 +4978,10 @@ pub fn php_object_empty(obj_val: Value, property_name_val: Value) !Value {
             const args = [_]Value{name_val};
             const guard = ClassContext.init(meta, lookup.owner);
             defer guard.deinit();
-            const isset_result = try lookup.method.func(resolved, &args, runtime_allocator);
+            const isset_result = lookup.method.func(resolved, &args, runtime_allocator) catch |err| {
+        if (hasException()) return false;
+        return err;
+    };
             if (!isset_result.toBool()) {
                 // __isset 返回 false：属性不存在，empty 返回 true
                 return Value.initBool(true);
@@ -4981,7 +4990,10 @@ pub fn php_object_empty(obj_val: Value, property_name_val: Value) !Value {
             if (meta.findMethodLookup("__get")) |get_lookup| {
                 const get_guard = ClassContext.init(meta, get_lookup.owner);
                 defer get_guard.deinit();
-                const get_result = try get_lookup.method.func(resolved, &args, runtime_allocator);
+                const get_result = get_lookup.method.func(resolved, &args, runtime_allocator) catch |err| {
+        if (hasException()) return false;
+        return err;
+    };
                 return Value.initBool(php_empty_val(get_result));
             }
         }
@@ -5026,7 +5038,10 @@ fn php_object_unset_impl(obj_val: Value, obj: *PHPObject, name: []const u8) !Val
                     const args = [_]Value{name_val};
                     const guard = ClassContext.init(meta, lookup.owner);
                     defer guard.deinit();
-                    _ = try lookup.method.func(obj_val, &args, runtime_allocator);
+                    _ = lookup.method.func(obj_val, &args, runtime_allocator) catch |err| {
+        if (hasException()) return Value.initNull();
+        return err;
+    };
                     return Value.initNull();
                 }
                 var buf: [256]u8 = undefined;
@@ -5043,7 +5058,10 @@ fn php_object_unset_impl(obj_val: Value, obj: *PHPObject, name: []const u8) !Val
                 const args = [_]Value{name_val};
                 const guard = ClassContext.init(meta, lookup.owner);
                 defer guard.deinit();
-                _ = try lookup.method.func(obj_val, &args, runtime_allocator);
+                _ = lookup.method.func(obj_val, &args, runtime_allocator) catch |err| {
+        if (hasException()) return Value.initNull();
+        return err;
+    };
                 return Value.initNull();
             }
         }
@@ -26375,7 +26393,10 @@ pub fn php_clone(val: Value, allocator: Allocator) !Value {
             // PHP 8.1+: __clone 中允许重新初始化 readonly 属性
             in_clone_context = true;
             defer in_clone_context = false;
-            _ = try lookup.method.func(new_val, &.{}, allocator);
+            _ = lookup.method.func(new_val, &.{}, allocator) catch |err| {
+        if (hasException()) return Value.initNull();
+        return err;
+    };
         }
     }
 
@@ -33119,7 +33140,10 @@ pub const PHPObject = struct {
                             const args = [_]Value{ name_val, value };
                             const guard = ClassContext.init(meta, lookup.owner);
                             defer guard.deinit();
-                            _ = try lookup.method.func(this_val, &args, self.allocator);
+                            _ = lookup.method.func(this_val, &args, self.allocator) catch |err| {
+        if (hasException()) return;
+        return err;
+    };
                             return;
                         }
                     }
@@ -33245,7 +33269,10 @@ pub const PHPObject = struct {
                         const args = [_]Value{name_val};
                         const guard = ClassContext.init(meta, lookup.owner);
                         defer guard.deinit();
-                        _ = try lookup.method.func(this_val, &args, self.allocator);
+                        _ = lookup.method.func(this_val, &args, self.allocator) catch |err| {
+        if (hasException()) return false;
+        return err;
+    };
                         return true;
                     }
                 }
@@ -33358,7 +33385,11 @@ fn tryMagicGet(obj_val: Value, meta: *const ClassMeta, property_name: []const u8
         const args = [_]Value{name_val};
         const guard = ClassContext.init(meta, lookup.owner);
         defer guard.deinit();
-        return try lookup.method.func(obj_val, &args, runtime_allocator);
+        // __get 内部 throw 时返回 error.RuntimeError，此处 catch 后让调用方的 hasException() 路由
+        return lookup.method.func(obj_val, &args, runtime_allocator) catch |err| {
+            if (hasException()) return null;
+            return err;
+        };
     }
     return null;
 }
@@ -33372,7 +33403,11 @@ fn tryMagicSet(obj_val: Value, meta: *const ClassMeta, property_name: []const u8
         const args = [_]Value{ name_val, value };
         const guard = ClassContext.init(meta, lookup.owner);
         defer guard.deinit();
-        _ = try lookup.method.func(obj_val, &args, runtime_allocator);
+        // __set 内部 throw 时返回 error.RuntimeError，此处 catch 后让调用方的 hasException() 路由
+        _ = lookup.method.func(obj_val, &args, runtime_allocator) catch |err| {
+            if (hasException()) return true;
+            return err;
+        };
         return true;
     }
     return false;
@@ -33844,6 +33879,8 @@ pub fn php_object_get(obj_val: Value, property_name: []const u8) !Value {
                 if (try tryMagicGet(obj_val, meta, property_name)) |result| {
                     return result;
                 }
+                // __get 抛出异常时不发 Error（异常已设置，调用方 hasException() 路由到 catch）
+                if (hasException()) return Value.initNull();
                 var buf: [256]u8 = undefined;
                 const vis = if (decl.prop.is_private) "private" else "protected";
                 const msg = std.fmt.bufPrint(&buf, "Cannot access {s} property {s}::${s}", .{ vis, meta.name, property_name }) catch "Cannot access property";
@@ -33872,6 +33909,8 @@ pub fn php_object_get(obj_val: Value, property_name: []const u8) !Value {
             if (try tryMagicGet(obj_val, meta, property_name)) |result| {
                 return result;
             }
+            // __get 抛出异常时不发 Warning（异常已设置，调用方 hasException() 路由到 catch）
+            if (hasException()) return Value.initNull();
             // AOT-CODEGEN-012 R-132：PHP 对未定义属性读发 Warning（诊断对齐，原先静默 null；
             // __get 已接管的路径不告警 ✓；@ 抑制由 emitWarning 自带 ✓）
             var wbuf: [256]u8 = undefined;
@@ -34781,7 +34820,10 @@ pub fn php_object_call_ctor(obj_val: Value, args: []const Value, allocator: Allo
             const guard = ClassContext.init(m, lookup.owner);
             defer guard.deinit();
             // ★R-344a：构造器抛错不归还对象（拆分通道对象已交出，由生成码异常清理归还）
-            _ = try lookup.method.func(obj_val, args, allocator);
+            _ = lookup.method.func(obj_val, args, allocator) catch |err| {
+        if (hasException()) return;
+        return err;
+    };
             // F-133: 单块发射器的 throw 只 setException 后正常返回（不走 Zig error）
             if (hasException()) {
                 return error.RuntimeError;
@@ -41174,7 +41216,10 @@ fn jsonEncodeValue(value: Value, buffer: *std.ArrayListUnmanaged(u8), allocator:
                 if (meta.findMethodLookup("jsonSerialize")) |lookup| {
                     const guard = ClassContext.init(meta, lookup.owner);
                     defer guard.deinit();
-                    const ret = try lookup.method.func(value, &.{}, allocator);
+                    const ret = lookup.method.func(value, &.{}, allocator) catch |err| {
+        if (hasException()) return;
+        return err;
+    };
                     defer ret.release(allocator);
                     return jsonEncodeValue(ret, buffer, allocator, flags);
                 }
@@ -41318,7 +41363,10 @@ fn jsonEncodeValuePretty(value: Value, buffer: *std.ArrayListUnmanaged(u8), allo
                 if (meta.findMethodLookup("jsonSerialize")) |lookup| {
                     const guard = ClassContext.init(meta, lookup.owner);
                     defer guard.deinit();
-                    const ret = try lookup.method.func(value, &.{}, allocator);
+                    const ret = lookup.method.func(value, &.{}, allocator) catch |err| {
+        if (hasException()) return;
+        return err;
+    };
                     defer ret.release(allocator);
                     return jsonEncodeValuePretty(ret, buffer, allocator, flags, indent);
                 }

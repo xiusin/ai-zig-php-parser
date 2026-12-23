@@ -1159,9 +1159,17 @@ pub const NativeLinker = struct {
                 try writer.print("{s}if (!reg_{d}.isNull()) reg_{d}.release(runtime.runtime_allocator);\n", .{ indent, ex_reg.id, ex_reg.id });
             }
         }
-        try writer.print("{s}return error.RuntimeError;\n", .{indent});
-        self.return_generated = true;
-        if (self.current_loop_label != null and !self.in_cond_br_branch) self.loop_body_return_generated = true;
+        // P0: 同函数内有 try-catch 时，throw 跳到 catch 块而非 return error
+        // 这样 throw 语句在 try 块内能直接路由到同函数的 catch handler，
+        // 不再依赖跨帧 error.RuntimeError 传播（后者要求中间运行时函数也 catch）
+        if (self.current_exception_handler) |handler_idx| {
+            try writer.print("{s}current_block = {d};\n", .{ indent, handler_idx });
+            try writer.print("{s}continue;\n", .{indent});
+        } else {
+            try writer.print("{s}return error.RuntimeError;\n", .{indent});
+            self.return_generated = true;
+            if (self.current_loop_label != null and !self.in_cond_br_branch) self.loop_body_return_generated = true;
+        }
     }
 
     /// 检查 writer 输出的最后一个非空行是否为 return 语句
@@ -1884,6 +1892,15 @@ pub const NativeLinker = struct {
                 getCwd().deleteTree(io, dir) catch {};
             }
             self.allocator.free(dir);
+        }
+        // P1: 清理 .zig-cache 中的编译产物缓存，防止磁盘膨胀
+        // zig build-exe 每次编译都会在 .zig-cache/o 和 .zig-cache/tmp 中留下产物，
+        // 大量 AOT 编译后会膨胀到数十 GB。编译完成后清理这些子目录。
+        // ZIGPHP_AOT_KEEP_CACHE=1 可跳过清理（调试用）
+        const keep_cache_env = std.c.getenv("ZIGPHP_AOT_KEEP_CACHE");
+        const keep_cache = keep_cache_env != null and keep_cache_env.?[0] != 0;
+        if (!keep_cache) {
+            self.cleanupZigCache();
         }
         self.func_return_types.deinit();
         self.source_file_ids.deinit();
@@ -38200,13 +38217,16 @@ fn codeBracesBalanced(src: []const u8) bool {
         // 复制运行时库
         try self.copyRuntimeLib(temp_dir);
 
-        // 大型代码使用 ReleaseFast 避免 ReleaseSmall 编译超时
+        // 大型代码优化级别选择：
+        // 200KB-400KB: ReleaseFast（LLVM 优化可控，30-60秒）
+        // >400KB: ReleaseSafe（ReleaseFast 的 LLVM 优化在大文件上耗时极长，>120秒）
         if (zig_code.len > 200_000 and self.config.optimize_level == .release_small) {
             const prev_opt = self.config.optimize_level;
-            self.config.optimize_level = .release_fast;
+            // 超大文件用 ReleaseSafe 避免编译超时
+            self.config.optimize_level = if (zig_code.len > 400_000) .release_safe else .release_fast;
             defer self.config.optimize_level = prev_opt;
             if (self.invokeZigCompiler(temp_dir, output_path)) |_| {
-                return; // ReleaseFast 编译成功
+                return; // 编译成功
             } else |err| {
                 if (err != error.OutOfMemory) return err;
                 // OOM: 回退到正常编译流程
@@ -38561,6 +38581,20 @@ fn codeBracesBalanced(src: []const u8) bool {
     fn deleteStaleProduct(output_path: []const u8) void {
         const io = getIo();
         getCwd().deleteFile(io, output_path) catch {};
+    }
+
+    /// P1: 清理 .zig-cache 中的 o/ 和 tmp/ 子目录
+    /// 这些目录存储 zig build-exe 的编译产物缓存，大量 AOT 编译后会膨胀
+    fn cleanupZigCache(self: *Self) void {
+        const io = getIo();
+        const cwd = getCwd();
+        // 尝试删除 .zig-cache/o 和 .zig-cache/tmp
+        const subdirs = [_][]const u8{ ".zig-cache/o", ".zig-cache/tmp" };
+        for (subdirs) |subdir| {
+            // 检查目录是否存在，存在则删除
+            cwd.deleteTree(io, subdir) catch {};
+        }
+        _ = self;
     }
 
     // ==========================================================================
